@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-02
+
+**Breaking:** moves to the affinidi-tdk 0.53 generation — see *Changed (breaking)* below.
+
+### Changed (breaking)
+
+- **Moved to the affinidi-tdk 0.53 generation** (affinidi/affinidi-tdk-rs#1204).
+  `affinidi-data-integrity` 0.9 → 0.10, `affinidi-secrets-resolver` 0.6 → 0.7 and
+  `affinidi-did-common` 0.5 → 0.6, with the `affinidi-tdk` dev-dependency 0.49 → 0.53.
+  Types from `affinidi-data-integrity` and `affinidi-secrets-resolver`
+  (`DataIntegrityProof`, `SignOptions`, `VerifyOptions`, `Secret`) appear in this crate's
+  API, so a caller has to move to the same generation. No source change: nothing here
+  used the API that release removed. The tree holds one `affinidi-crypto` (0.5) and one
+  DID-crate generation. Needed by VTI's move to the same generation.
+
 ## [0.16.0] - 2026-11-24
 
 **Breaking:** `new_vmc` and `new_community_role_vac` take an `IssuerScope`, and a
