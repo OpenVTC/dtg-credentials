@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Bounded the size of untrusted JSON oversized open JSON members or whole
+- Bounded the size of untrusted JSON: oversized open JSON members or whole
   documents are rejected with `JsonTooLarge` instead of being processed.
 
 ### Changed
