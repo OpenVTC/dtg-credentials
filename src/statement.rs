@@ -453,7 +453,7 @@ impl DTGCredential {
                 extra: serde_json::Map::new(),
             }),
         );
-        vsc.credential.check_depth()?;
+        vsc.credential.check_bounds()?;
 
         // Everything but the citation, which a caller adds afterwards. The profile check
         // proper runs again in `validate`, once the citation is there to check.
@@ -542,7 +542,7 @@ impl DTGCredential {
         check_window(valid_from, valid_until)?;
         check_minimum_scope(WITNESSED_V1, issuer_scope)?;
         check_witness_session(session)?;
-        crate::check_json_depth(witnessed)?;
+        crate::check_json_bounds(witnessed)?;
 
         let subject = witnessed.as_object().and_then(issuer_of).ok_or_else(|| {
             DTGCredentialError::ProfileViolation(
@@ -635,7 +635,7 @@ impl DTGCredential {
     ) -> Result<Self, DTGCredentialError> {
         check_window(valid_from, valid_until)?;
         check_minimum_scope(PRESENTED_V1, issuer_scope)?;
-        crate::check_json_depth(presented)?;
+        crate::check_json_bounds(presented)?;
 
         let subject = subject_of(presented).ok_or_else(|| {
             DTGCredentialError::ProfileViolation(

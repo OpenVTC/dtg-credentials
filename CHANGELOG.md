@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `MAX_JSON_SIZE` (1 MiB) and `DTGCredentialError::JsonTooLarge`: a credential's open JSON
+  members taken together, and any whole document handed in as JSON, are refused if their
+  compact serialization exceeds the bound. Checked after `MAX_JSON_DEPTH`, without
+  allocating the serialization.
+
+### Security
+
+- Bounded the size of untrusted JSON: oversized open JSON members or whole
+  documents are rejected with `JsonTooLarge` instead of being processed.
+
+### Changed
+
+- `Cargo.lock` is now tracked so `--locked` builds pin the reviewed dependency tree.
+
 ## [0.17.0] - 2026-12-02
 
 **Breaking:** moves to the affinidi-tdk 0.53 generation — see *Changed (breaking)* below.

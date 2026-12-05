@@ -367,6 +367,15 @@ pub enum DTGCredentialError {
     #[error("JSON is nested more than {max} levels deep")]
     JsonTooDeep { max: usize },
 
+    /// A JSON document, or the open JSON members of a credential taken together, would
+    /// serialize to more than [`MAX_JSON_SIZE`] bytes.
+    ///
+    /// Depth alone does not bound the work: a shallow value can still be wide or long
+    /// enough to make every clone, canonicalization and digest of it expensive. It is
+    /// refused before any of that work starts.
+    #[error("JSON would serialize to more than {max} bytes")]
+    JsonTooLarge { max: usize },
+
     /// A grant names a different party as its subject from the one answering it.
     ///
     /// Returned by [DTGCredential::new_member_vmc_for] and
@@ -588,7 +597,7 @@ impl DTGCredential {
     /// [DTGCredentialError::JsonTooDeep] if an open JSON member takes the credential past
     /// [`MAX_JSON_DEPTH`], checked before the credential is cloned or serialized.
     pub fn digest_multibase(&self) -> Result<String, DTGCredentialError> {
-        self.credential.check_depth()?;
+        self.credential.check_bounds()?;
 
         let unsigned = DTGCommon {
             proof: None,
@@ -608,7 +617,7 @@ impl DTGCredential {
                 release."
     )]
     pub fn digest(&self) -> Result<String, DTGCredentialError> {
-        self.credential.check_depth()?;
+        self.credential.check_bounds()?;
 
         let unsigned = DTGCommon {
             proof: None,
@@ -807,7 +816,9 @@ impl DTGCredential {
     ///   `validFrom` ([DTGCredentialError::InvalidValidityWindow]).
     /// - No open JSON member — a statement's `object.value`, `credentialStatus`, an
     ///   unmodelled member — takes the document past [`MAX_JSON_DEPTH`]
-    ///   ([DTGCredentialError::JsonTooDeep]). The check does not recurse.
+    ///   ([DTGCredentialError::JsonTooDeep]), and together they serialize to no more than
+    ///   [`MAX_JSON_SIZE`] bytes ([DTGCredentialError::JsonTooLarge]). The depth check does
+    ///   not recurse, and runs first.
     /// - Everything a parse checks still holds: the `@context` and `type` arrays, the
     ///   subject's shape for the type, `issuerScope` where the type or profile constrains it,
     ///   a VSC's `predicate`, and the constraints of its core profile — `taskContext` and
@@ -826,7 +837,7 @@ impl DTGCredential {
     /// ordering of the two ends is checked, never either end against the clock.
     pub fn validate(&self) -> Result<(), DTGCredentialError> {
         crate::create::check_window(self.valid_from(), self.valid_until())?;
-        self.credential.check_depth()?;
+        self.credential.check_bounds()?;
         self.check_conformance()
     }
 
@@ -1045,12 +1056,77 @@ fn exceeds_max_depth<'a>(roots: impl IntoIterator<Item = (&'a Value, usize)>) ->
     false
 }
 
-/// Refuses a JSON document nested more deeply than [`MAX_JSON_DEPTH`].
-pub(crate) fn check_json_depth(doc: &Value) -> Result<(), DTGCredentialError> {
+/// The largest compact serialization, in bytes, this library will digest, sign or verify:
+/// of a whole JSON document it is handed, and of a credential's open JSON members taken
+/// together.
+///
+/// # Why there is a bound
+///
+/// [`MAX_JSON_DEPTH`] stops a value that would exhaust the stack, but not one that is
+/// merely large. The open members — a VSC's `object.value` and unmodelled subject members,
+/// `credentialStatus`, the unmodelled members in [`DTGCommon::extra`] — have no shape this
+/// library can check, so without a size bound a counterparty decides how much cloning,
+/// canonicalizing and hashing each digest, sign and verify costs.
+///
+/// # Why this value
+///
+/// 1 MiB is orders of magnitude more than any credential in the specification needs, and
+/// small enough that the work it permits is cheap. The check counts bytes as they would be
+/// written and stops at the bound, so it never allocates the serialization it measures.
+///
+/// # What it cannot do
+///
+/// It bounds what this library will process, not what a caller parsed: a document already
+/// held in memory has already cost its memory. Bound the request body at the transport.
+pub const MAX_JSON_SIZE: usize = 1024 * 1024;
+
+/// A writer that counts bytes and fails once more than its budget has been written, so
+/// measuring a serialization stops at the bound instead of producing it.
+struct SizeBudget {
+    remaining: usize,
+}
+
+impl std::io::Write for SizeBudget {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self.remaining.checked_sub(buf.len()) {
+            Some(left) => {
+                self.remaining = left;
+                Ok(buf.len())
+            }
+            None => Err(std::io::Error::other("JSON size budget exceeded")),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Would `values`, serialized compactly one after another, take more than
+/// [`MAX_JSON_SIZE`] bytes?
+///
+/// Serialization recurses, so callers check [`MAX_JSON_DEPTH`] first; within that bound the
+/// recursion is shallow.
+fn exceeds_max_size<'a>(values: impl IntoIterator<Item = &'a Value>) -> bool {
+    let mut budget = SizeBudget {
+        remaining: MAX_JSON_SIZE,
+    };
+    // Any serialization failure is treated as over the bound: fail closed.
+    values
+        .into_iter()
+        .any(|value| serde_json::to_writer(&mut budget, value).is_err())
+}
+
+/// Refuses a JSON document nested more deeply than [`MAX_JSON_DEPTH`], or larger than
+/// [`MAX_JSON_SIZE`] once serialized. Depth is checked first, without recursing, because
+/// measuring the size recurses.
+pub(crate) fn check_json_bounds(doc: &Value) -> Result<(), DTGCredentialError> {
     if exceeds_max_depth([(doc, 1)]) {
         Err(DTGCredentialError::JsonTooDeep {
             max: MAX_JSON_DEPTH,
         })
+    } else if exceeds_max_size([doc]) {
+        Err(DTGCredentialError::JsonTooLarge { max: MAX_JSON_SIZE })
     } else {
         Ok(())
     }
@@ -1106,7 +1182,7 @@ fn proofless(doc: &Value) -> Value {
 /// [DTGCredentialError::JsonTooDeep] if `doc` is nested more deeply than
 /// [`MAX_JSON_DEPTH`], checked before anything clones or canonicalizes it.
 pub fn digest_multibase_json(doc: &Value) -> Result<String, DTGCredentialError> {
-    check_json_depth(doc)?;
+    check_json_bounds(doc)?;
 
     let canonical = serde_json_canonicalizer::to_vec(&proofless(doc))
         .map_err(|e| DTGCredentialError::Canonicalization(e.to_string()))?;
@@ -1195,7 +1271,7 @@ pub fn verify_grant_with_public_key(
     public_key: &[u8],
     at: DateTime<Utc>,
 ) -> Result<(), DTGCredentialError> {
-    check_json_depth(grant)?;
+    check_json_bounds(grant)?;
 
     let object = grant
         .as_object()
@@ -1316,7 +1392,7 @@ pub fn digests_match(left: &str, right: &str) -> Result<bool, DTGCredentialError
             digest_multibase_json. This function will be removed in a future release."
 )]
 pub fn digest_json(doc: &Value) -> Result<String, DTGCredentialError> {
-    check_json_depth(doc)?;
+    check_json_bounds(doc)?;
 
     let canonical = serde_json_canonicalizer::to_vec(&proofless(doc))
         .map_err(|e| DTGCredentialError::Canonicalization(e.to_string()))?;
@@ -1940,11 +2016,12 @@ impl DTGCommon {
     }
 
     /// Refuses a credential whose open JSON members take the document past
-    /// [`MAX_JSON_DEPTH`].
+    /// [`MAX_JSON_DEPTH`], or together serialize to more than [`MAX_JSON_SIZE`] bytes.
     ///
     /// Every other member is a type this library defines, none more than four levels deep,
-    /// so the open members are the only place the bound can be crossed.
-    fn check_depth(&self) -> Result<(), DTGCredentialError> {
+    /// so the open members are the only place the depth bound can be crossed, and the only
+    /// members whose size a counterparty controls without limit.
+    fn check_bounds(&self) -> Result<(), DTGCredentialError> {
         // The document is depth 1, so a top-level member sits at 2, a member of
         // `credentialSubject` at 3, and `object.value` at 4.
         let mut roots: Vec<(&Value, usize)> =
@@ -1959,10 +2036,12 @@ impl DTGCommon {
             roots.extend(subject.extra.values().map(|member| (member, 3)));
         }
 
-        if exceeds_max_depth(roots) {
+        if exceeds_max_depth(roots.iter().copied()) {
             Err(DTGCredentialError::JsonTooDeep {
                 max: MAX_JSON_DEPTH,
             })
+        } else if exceeds_max_size(roots.iter().map(|(value, _)| *value)) {
+            Err(DTGCredentialError::JsonTooLarge { max: MAX_JSON_SIZE })
         } else {
             Ok(())
         }
