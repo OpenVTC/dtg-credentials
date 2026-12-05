@@ -13,7 +13,7 @@
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use dtg_credentials::{
-    DTGCredential, DTGCredentialError, IssuerScope, MAX_JSON_DEPTH, StatementObject,
+    DTGCredential, DTGCredentialError, IssuerScope, MAX_JSON_DEPTH, MAX_JSON_SIZE, StatementObject,
     digest_multibase_json,
 };
 use serde_json::{Value, json};
@@ -376,6 +376,54 @@ fn open_members_are_carried_verbatim_within_the_bound() {
 
     let wire = serde_json::to_value(&vec).unwrap();
     assert_eq!(wire["credentialSubject"]["object"]["value"], endorsement);
+}
+
+fn is_too_large<T: std::fmt::Debug>(result: &Result<T, DTGCredentialError>) -> bool {
+    matches!(result, Err(DTGCredentialError::JsonTooLarge { max }) if *max == MAX_JSON_SIZE)
+}
+
+/// Depth is not the only cost a counterparty controls: a shallow open member can still be
+/// large enough to make every digest, sign and verify of it expensive. [`MAX_JSON_SIZE`]
+/// bounds the open members together, and a whole document handed in as JSON.
+#[test]
+fn an_open_member_beyond_the_size_bound_is_refused() {
+    // Shallow, and one string just past the bound once quoted.
+    let vec = endorsing(json!("A".repeat(MAX_JSON_SIZE)));
+
+    assert!(is_too_large(&vec.validate()), "got {:?}", vec.validate());
+    assert!(is_too_large(&vec.digest_multibase()));
+    assert!(is_too_large(&digest_multibase_json(
+        &serde_json::to_value(&vec).unwrap()
+    )));
+}
+
+/// The bound is on the open members taken together, so it cannot be dodged by splitting
+/// one large value across several members.
+#[test]
+fn open_members_are_bounded_together() {
+    let half = json!("A".repeat(MAX_JSON_SIZE / 2));
+    let mut vdc = DTGCredential::new_vdc(
+        ISSUER.into(),
+        IssuerScope::Directed,
+        SUBJECT.into(),
+        t0(),
+        t0() + Duration::days(1),
+        vec!["sign:invoices".into()],
+        None,
+    )
+    .expect("a bounded grant")
+    .with_credential_status(half.clone());
+    vdc.validate().expect("one half alone is within the bound");
+
+    vdc.credential_mut().extra.insert("evidence".into(), half);
+    assert!(is_too_large(&vdc.validate()), "got {:?}", vdc.validate());
+}
+
+#[test]
+fn an_open_member_within_the_size_bound_is_accepted() {
+    let vec = endorsing(json!("A".repeat(MAX_JSON_SIZE / 2)));
+    vec.validate().expect("within the size bound");
+    vec.digest_multibase().expect("within the size bound");
 }
 
 #[cfg(feature = "affinidi-signing")]

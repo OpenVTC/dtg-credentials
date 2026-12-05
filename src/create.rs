@@ -833,7 +833,7 @@ impl DTGCredential {
         max_attenuation: Option<u32>,
     ) -> Result<Self, DTGCredentialError> {
         // Before any member is read out: reading clones one, and cloning recurses.
-        crate::check_json_depth(parent)?;
+        crate::check_json_bounds(parent)?;
 
         let object = parent
             .as_object()
@@ -1388,7 +1388,7 @@ impl DTGCredential {
         doc: &Value,
     ) -> Result<(String, DelegationGrant, Option<DateTime<Utc>>), DTGCredentialError> {
         // Before any member is read out: reading clones one, and cloning recurses.
-        crate::check_json_depth(doc)?;
+        crate::check_json_bounds(doc)?;
 
         let object = doc
             .as_object()
