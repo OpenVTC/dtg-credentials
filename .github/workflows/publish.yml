@@ -26,6 +26,23 @@ name: Publish
 # so a moved tag or branch in any action it runs would be a release of whatever
 # that action had become.
 #
+# The release is split into two jobs so that no job holding a credential ever
+# compiles a dependency (security finding DR-01). `cargo publish` without
+# `--no-verify` verify-builds the whole dependency tree, and every build script
+# and proc macro in it runs as a child of that step and inherits its
+# environment: the minted CARGO_REGISTRY_TOKEN and, with `id-token: write`, the
+# ACTIONS_ID_TOKEN_REQUEST_* variables needed to mint another. So:
+#
+#   verify  - contents: read, no environment, no token, no id-token. Runs the
+#             tests and `cargo package --locked`, which is the verify build.
+#   publish - the only job with `id-token: write` and the `crates-io`
+#             environment. It compiles nothing: `cargo publish --no-verify
+#             --locked` uploads the package of the same commit the verify job
+#             built and tested.
+#
+# `Cargo.lock` is tracked, so `--locked` in both jobs pins the exact tree that
+# was reviewed; a lockfile that has drifted from Cargo.toml fails the run.
+#
 # The run is idempotent: a tag re-pushed after a failed release job finds the
 # crate already on crates.io at that version and skips rather than dying on
 # "crate version already uploaded", which would otherwise force a version bump
@@ -39,17 +56,16 @@ permissions:
   contents: read
 
 jobs:
-  publish:
-    name: Publish to crates.io
+  verify:
+    name: Test and package (no credentials)
     runs-on: ubuntu-latest
-    # The deployment environment this job runs in. Its protection rules - required
-    # reviewers, which refs may deploy - live in the repository settings rather than
-    # here, and binding it in the crate's Trusted Publishing configuration means
-    # crates.io issues a token only to a run that got through them.
-    environment: crates-io
+    # No environment and no id-token: this job compiles the dependency tree, so
+    # it must hold nothing worth stealing.
     permissions:
       contents: read
-      id-token: write # OIDC token for crates.io Trusted Publishing, in this job only
+    outputs:
+      published: ${{ steps.check.outputs.published }}
+      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,13 +115,53 @@ jobs:
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Authenticate to crates.io
+      # affinidi-tdk (a dev-dependency) reaches the OS keyring, which links
+      # dbus and pcsclite.
+      - name: System dependencies
         if: steps.check.outputs.published == 'false'
+        run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev libdbus-1-dev
+
+      - name: Test
+        if: steps.check.outputs.published == 'false'
+        run: cargo test --locked --all-features
+
+      # The verify build that `cargo publish` would otherwise run in the
+      # credentialed job.
+      - name: Package
+        if: steps.check.outputs.published == 'false'
+        run: cargo package --locked
+
+  publish:
+    name: Publish to crates.io
+    needs: verify
+    if: needs.verify.outputs.published == 'false'
+    runs-on: ubuntu-latest
+    # The deployment environment this job runs in. Its protection rules - required
+    # reviewers, which refs may deploy - live in the repository settings rather than
+    # here, and binding it in the crate's Trusted Publishing configuration means
+    # crates.io issues a token only to a run that got through them.
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write # OIDC token for crates.io Trusted Publishing, in this job only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Authenticate to crates.io
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
 
+      # `--no-verify`: no build, so no dependency build script or proc macro runs
+      # while the token is in this environment. The verify job above did that
+      # build, on the same commit and the same lockfile, with no credential.
       - name: Publish
-        if: steps.check.outputs.published == 'false'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --locked
+        run: cargo publish --locked --no-verify
