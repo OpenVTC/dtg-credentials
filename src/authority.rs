@@ -79,6 +79,8 @@
 //! party chooses, so this module does not perform it: check
 //! [`crate::DTGCommon::credential_status`] on every link that carries one.
 
+use std::collections::HashSet;
+
 use affinidi_did_common::scid::same_reference;
 use chrono::{DateTime, Utc};
 
@@ -453,13 +455,19 @@ pub fn verify_chain(
                 parent_scope: parent_grant.scope.clone(),
             });
         }
-        for action in &grant.actions {
-            if !parent_grant.actions.contains(action) {
-                return Err(AuthorityError::WidensActions {
-                    index,
-                    action: action.clone(),
-                });
-            }
+        // Against a set of the parent's actions, not its list: a list lookup per action is
+        // quadratic in what the presenter sends, and this runs before any signature check.
+        let parent_actions: HashSet<&str> =
+            parent_grant.actions.iter().map(String::as_str).collect();
+        if let Some(action) = grant
+            .actions
+            .iter()
+            .find(|action| !parent_actions.contains(action.as_str()))
+        {
+            return Err(AuthorityError::WidensActions {
+                index,
+                action: action.clone(),
+            });
         }
         // `maxAttenuation` never rises: a link under a parent bearing `n` may bear at most
         // `n - 1`. A link bearing none is not a raise — it does not bear one — and how far

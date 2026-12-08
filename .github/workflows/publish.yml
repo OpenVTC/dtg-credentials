@@ -161,7 +161,14 @@ jobs:
       # `--no-verify`: no build, so no dependency build script or proc macro runs
       # while the token is in this environment. The verify job above did that
       # build, on the same commit and the same lockfile, with no credential.
+      #
+      # `RUSTC: /bin/false` is the backstop to that one flag: if `--no-verify` is
+      # ever dropped, or cargo starts compiling something here, the step fails
+      # closed instead of running dependency code next to the token. Packaging
+      # and uploading without verification invokes no compiler, so a working
+      # publish is unaffected.
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          RUSTC: /bin/false
         run: cargo publish --locked --no-verify
