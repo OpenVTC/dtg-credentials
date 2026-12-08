@@ -384,7 +384,7 @@ fn is_too_large<T: std::fmt::Debug>(result: &Result<T, DTGCredentialError>) -> b
 
 /// Depth is not the only cost a counterparty controls: a shallow open member can still be
 /// large enough to make every digest, sign and verify of it expensive. [`MAX_JSON_SIZE`]
-/// bounds the open members together, and a whole document handed in as JSON.
+/// bounds a whole credential, open members included, and a whole document handed in as JSON.
 #[test]
 fn an_open_member_beyond_the_size_bound_is_refused() {
     // Shallow, and one string just past the bound once quoted.
@@ -397,7 +397,7 @@ fn an_open_member_beyond_the_size_bound_is_refused() {
     )));
 }
 
-/// The bound is on the open members taken together, so it cannot be dodged by splitting
+/// The bound is on the whole credential, so it cannot be dodged by splitting
 /// one large value across several members.
 #[test]
 fn open_members_are_bounded_together() {

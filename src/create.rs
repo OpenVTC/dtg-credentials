@@ -7,6 +7,8 @@ use crate::{
     CredentialSubjectDelegation, CredentialSubjectMembership, DTGCredential, DTGCredentialError,
     DTGCredentialType, DelegationGrant, IssuerScope,
 };
+use std::collections::HashSet;
+
 use chrono::{DateTime, SubsecRound, Utc};
 use serde_json::Value;
 
@@ -559,6 +561,8 @@ impl DTGCredential {
         if actions.is_empty() {
             return Err(DTGCredentialError::EmptyAuthorityActions);
         }
+        crate::check_grant_entries("authority.actions", &actions)?;
+        crate::check_grant_entry_len("authority.scope", &scope)?;
         Ok(Self::build(
             DTGCredentialType::Authority,
             issuer,
@@ -936,12 +940,16 @@ impl DTGCredential {
         if actions.is_empty() {
             return Err(DTGCredentialError::EmptyAuthorityActions);
         }
-        for action in &actions {
-            if !parent_grant.actions.contains(action) {
-                return Err(DTGCredentialError::AttenuationWidens(format!(
-                    "action `{action}` is not conferred by the parent"
-                )));
-            }
+        crate::check_grant_entries("authority.actions", &actions)?;
+        let parent_actions: HashSet<&str> =
+            parent_grant.actions.iter().map(String::as_str).collect();
+        if let Some(action) = actions
+            .iter()
+            .find(|action| !parent_actions.contains(action.as_str()))
+        {
+            return Err(DTGCredentialError::AttenuationWidens(format!(
+                "action `{action}` is not conferred by the parent"
+            )));
         }
         if let Some(parent_until) = parent_until
             && valid_until > parent_until
@@ -1039,6 +1047,7 @@ impl DTGCredential {
                     .into(),
             ));
         }
+        crate::check_grant_entries("delegation.scope", &scope)?;
 
         Ok(Self::build(
             DTGCredentialType::Delegation,
@@ -1174,13 +1183,21 @@ impl DTGCredential {
                 "a grant MUST carry at least one `scope` entry".into(),
             ));
         }
-        let parent_scope = parent_grant.scope.as_deref().unwrap_or(&[]);
-        for act in &scope {
-            if !parent_scope.contains(act) {
-                return Err(DTGCredentialError::MalformedDelegation(format!(
-                    "`{act}` is not in the scope this delegation derives from"
-                )));
-            }
+        crate::check_grant_entries("delegation.scope", &scope)?;
+        let parent_scope: HashSet<&str> = parent_grant
+            .scope
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if let Some(act) = scope
+            .iter()
+            .find(|act| !parent_scope.contains(act.as_str()))
+        {
+            return Err(DTGCredentialError::MalformedDelegation(format!(
+                "`{act}` is not in the scope this delegation derives from"
+            )));
         }
         if let Some(parent_until) = parent_until
             && valid_until > parent_until

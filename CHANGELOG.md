@@ -9,15 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `MAX_JSON_SIZE` (1 MiB) and `DTGCredentialError::JsonTooLarge`: a credential's open JSON
-  members taken together, and any whole document handed in as JSON, are refused if their
-  compact serialization exceeds the bound. Checked after `MAX_JSON_DEPTH`, without
-  allocating the serialization.
+- `MAX_JSON_SIZE` (1 MiB) and `DTGCredentialError::JsonTooLarge`: a whole credential held
+  as a model (`validate`, `sign`, `verify_proof_with_public_key`, `digest_multibase`), and
+  any whole document handed in as JSON, is refused if its compact serialization exceeds the
+  bound. Checked after `MAX_JSON_DEPTH`, without allocating the serialization.
+- `MAX_GRANT_ENTRIES` (256) and `MAX_GRANT_ENTRY_LEN` (2048 bytes), with
+  `DTGCredentialError::TooManyGrantEntries` and `DTGCredentialError::GrantEntryTooLong`: a
+  VAC's `authority.actions` and a VDC grant's `delegation.scope` list at most 256 entries,
+  and each entry, and a VAC's `authority.scope`, is at most 2048 bytes. Enforced where a
+  credential is parsed or validated and by the constructors that build or derive a grant.
 
 ### Security
 
-- Bounded the size of untrusted JSON: oversized open JSON members or whole
-  documents are rejected with `JsonTooLarge` instead of being processed.
+- Bounded the size of untrusted JSON: oversized documents and credentials are rejected
+  with `JsonTooLarge` instead of being processed. The bound covers the whole credential,
+  not only its open members: a modelled list such as `actions` is as long as a
+  counterparty makes it.
+- `authority::verify_chain` and `delegation::verify_chain` test each link's actions or acts
+  against a set of its parent's rather than scanning the parent's list, so the subset check
+  is linear rather than quadratic in what a presenter sends. It runs before any signature
+  check: a ~1 MB presentation was measured at 97.6 s before it was refused. `attenuate` and
+  `redelegate` use the same set test.
 
 ### Changed
 

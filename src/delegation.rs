@@ -69,6 +69,8 @@
 //!
 //! Nothing else. Invocation binding used to be listed here; see below.
 
+use std::collections::HashSet;
+
 use affinidi_did_common::scid::same_reference;
 use chrono::{DateTime, Utc};
 
@@ -378,14 +380,27 @@ pub fn verify_chain(
         // Scope is set inclusion over exact matches: the specification defines no wildcard,
         // prefix or hierarchical semantics, so a governing vocabulary wanting structure
         // must put it in the terms themselves.
-        let parent_scope = parent_grant.scope.as_deref().expect("checked above");
-        for act in grant.scope.as_deref().expect("checked above") {
-            if !parent_scope.contains(act) {
-                return Err(DelegationError::WidensScope {
-                    index,
-                    act: act.clone(),
-                });
-            }
+        //
+        // Against a set of the parent's acts, not its list: a list lookup per act is
+        // quadratic in what the presenter sends, and this runs before any signature check.
+        let parent_scope: HashSet<&str> = parent_grant
+            .scope
+            .as_deref()
+            .expect("checked above")
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if let Some(act) = grant
+            .scope
+            .as_deref()
+            .expect("checked above")
+            .iter()
+            .find(|act| !parent_scope.contains(act.as_str()))
+        {
+            return Err(DelegationError::WidensScope {
+                index,
+                act: act.clone(),
+            });
         }
 
         // Both are present: the loop above rejected any link without one.

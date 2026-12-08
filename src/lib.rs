@@ -367,14 +367,41 @@ pub enum DTGCredentialError {
     #[error("JSON is nested more than {max} levels deep")]
     JsonTooDeep { max: usize },
 
-    /// A JSON document, or the open JSON members of a credential taken together, would
-    /// serialize to more than [`MAX_JSON_SIZE`] bytes.
+    /// A JSON document, or a whole credential held as a model, would serialize to more
+    /// than [`MAX_JSON_SIZE`] bytes.
     ///
     /// Depth alone does not bound the work: a shallow value can still be wide or long
     /// enough to make every clone, canonicalization and digest of it expensive. It is
     /// refused before any of that work starts.
     #[error("JSON would serialize to more than {max} bytes")]
     JsonTooLarge { max: usize },
+
+    /// A VAC's `actions` or a VDC's `scope` lists more than [`MAX_GRANT_ENTRIES`] entries.
+    ///
+    /// Checking a chain compares each link's entries against its parent's, on every
+    /// presentation and before any signature is checked, so the count is bounded where a
+    /// credential is parsed or validated rather than left to the chain walk.
+    #[error("`{member}` lists {found} entries, more than the {max} allowed")]
+    TooManyGrantEntries {
+        /// The member: `authority.actions` or `delegation.scope`.
+        member: &'static str,
+        /// How many entries it lists.
+        found: usize,
+        /// [`MAX_GRANT_ENTRIES`].
+        max: usize,
+    },
+
+    /// A VAC's `scope`, one of its `actions`, or one entry of a VDC's `scope` is longer
+    /// than [`MAX_GRANT_ENTRY_LEN`] bytes.
+    #[error("an entry of `{member}` is {found} bytes, longer than the {max} allowed")]
+    GrantEntryTooLong {
+        /// The member: `authority.scope`, `authority.actions` or `delegation.scope`.
+        member: &'static str,
+        /// The entry's length in bytes.
+        found: usize,
+        /// [`MAX_GRANT_ENTRY_LEN`].
+        max: usize,
+    },
 
     /// A grant names a different party as its subject from the one answering it.
     ///
@@ -595,7 +622,9 @@ impl DTGCredential {
     /// # Errors
     ///
     /// [DTGCredentialError::JsonTooDeep] if an open JSON member takes the credential past
-    /// [`MAX_JSON_DEPTH`], checked before the credential is cloned or serialized.
+    /// [`MAX_JSON_DEPTH`], and [DTGCredentialError::JsonTooLarge] if the credential would
+    /// serialize to more than [`MAX_JSON_SIZE`] bytes, both checked before the credential is
+    /// cloned or canonicalized.
     pub fn digest_multibase(&self) -> Result<String, DTGCredentialError> {
         self.credential.check_bounds()?;
 
@@ -816,9 +845,10 @@ impl DTGCredential {
     ///   `validFrom` ([DTGCredentialError::InvalidValidityWindow]).
     /// - No open JSON member — a statement's `object.value`, `credentialStatus`, an
     ///   unmodelled member — takes the document past [`MAX_JSON_DEPTH`]
-    ///   ([DTGCredentialError::JsonTooDeep]), and together they serialize to no more than
-    ///   [`MAX_JSON_SIZE`] bytes ([DTGCredentialError::JsonTooLarge]). The depth check does
-    ///   not recurse, and runs first.
+    ///   ([DTGCredentialError::JsonTooDeep]), and the whole credential — modelled members
+    ///   and open ones, `proof` included — serializes to no more than [`MAX_JSON_SIZE`]
+    ///   bytes ([DTGCredentialError::JsonTooLarge]). The depth check does not recurse, and
+    ///   runs first.
     /// - Everything a parse checks still holds: the `@context` and `type` arrays, the
     ///   subject's shape for the type, `issuerScope` where the type or profile constrains it,
     ///   a VSC's `predicate`, and the constraints of its core profile — `taskContext` and
@@ -887,6 +917,10 @@ impl DTGCredential {
                     // construct one by deserialization either.
                     return Err(DTGCredentialError::EmptyAuthorityActions);
                 }
+                // Bounded here, where a credential is parsed, so a chain walk never sees an
+                // unbounded list.
+                check_grant_entries("authority.actions", &subject.authority.actions)?;
+                check_grant_entry_len("authority.scope", &subject.authority.scope)?;
                 if let Some(scope) = &subject.purposes {
                     scope.check().map_err(DTGCredentialError::InvalidPurposes)?;
                     // `v1` is frozen and defines no `purposes`: a VAC stating them lists the
@@ -900,6 +934,9 @@ impl DTGCredential {
                 }
             }
             (DTGCredentialType::Delegation, CredentialSubject::Delegation(subject)) => {
+                if let Some(scope) = &subject.delegation.scope {
+                    check_grant_entries("delegation.scope", scope)?;
+                }
                 check_delegation_shape(&subject.delegation)?;
             }
             _ => return Err(DTGCredentialError::UnknownCredential),
@@ -1057,8 +1094,7 @@ fn exceeds_max_depth<'a>(roots: impl IntoIterator<Item = (&'a Value, usize)>) ->
 }
 
 /// The largest compact serialization, in bytes, this library will digest, sign or verify:
-/// of a whole JSON document it is handed, and of a credential's open JSON members taken
-/// together.
+/// of a whole JSON document it is handed, and of a whole credential it holds as a model.
 ///
 /// # Why there is a bound
 ///
@@ -1079,6 +1115,67 @@ fn exceeds_max_depth<'a>(roots: impl IntoIterator<Item = (&'a Value, usize)>) ->
 /// It bounds what this library will process, not what a caller parsed: a document already
 /// held in memory has already cost its memory. Bound the request body at the transport.
 pub const MAX_JSON_SIZE: usize = 1024 * 1024;
+
+/// The most entries a VAC's `authority.actions`, or a VDC grant's `delegation.scope`, may
+/// list.
+///
+/// # Why there is a bound
+///
+/// [`crate::authority::verify_chain`] and [`crate::delegation::verify_chain`] test that
+/// each link's entries are a subset of its parent's. That runs on every presentation,
+/// before any signature is checked, over lists a presenter chooses. The test is linear in
+/// the two lists, but a list's length still sets the cost of parsing, hashing and digesting
+/// it, and nothing in the specification needs a long one.
+///
+/// # Why this value
+///
+/// The specification sets no limit. 256 is far more than an action vocabulary or a
+/// delegation's acts need — the known uses list a handful — and the same order as this
+/// library's other per-list bounds ([`crate::purposes::MAX_LISTED_PURPOSES`] is 32). With
+/// [`MAX_GRANT_ENTRY_LEN`] it keeps the largest permitted list, 256 × 2048 bytes = 512 KiB,
+/// inside [`MAX_JSON_SIZE`], so the two bounds agree about what a credential can carry.
+pub const MAX_GRANT_ENTRIES: usize = 256;
+
+/// The longest VAC `scope`, VAC action, or VDC act this library accepts, in bytes.
+///
+/// The same bound as [`crate::purposes::MAX_PURPOSE_LEN`]: each is an identifier — a DID,
+/// an absolute IRI or a registered name — and 2048 bytes is ample for any of them.
+pub const MAX_GRANT_ENTRY_LEN: usize = 2048;
+
+/// Refuses a grant list longer than [`MAX_GRANT_ENTRIES`], or holding an entry longer than
+/// [`MAX_GRANT_ENTRY_LEN`]. The count is checked first, so an over-long list is refused
+/// without looking at its entries.
+pub(crate) fn check_grant_entries(
+    member: &'static str,
+    entries: &[String],
+) -> Result<(), DTGCredentialError> {
+    if entries.len() > MAX_GRANT_ENTRIES {
+        return Err(DTGCredentialError::TooManyGrantEntries {
+            member,
+            found: entries.len(),
+            max: MAX_GRANT_ENTRIES,
+        });
+    }
+    entries
+        .iter()
+        .try_for_each(|entry| check_grant_entry_len(member, entry))
+}
+
+/// Refuses one grant entry longer than [`MAX_GRANT_ENTRY_LEN`].
+pub(crate) fn check_grant_entry_len(
+    member: &'static str,
+    entry: &str,
+) -> Result<(), DTGCredentialError> {
+    if entry.len() > MAX_GRANT_ENTRY_LEN {
+        Err(DTGCredentialError::GrantEntryTooLong {
+            member,
+            found: entry.len(),
+            max: MAX_GRANT_ENTRY_LEN,
+        })
+    } else {
+        Ok(())
+    }
+}
 
 /// A writer that counts bytes and fails once more than its budget has been written, so
 /// measuring a serialization stops at the bound instead of producing it.
@@ -1102,19 +1199,16 @@ impl std::io::Write for SizeBudget {
     }
 }
 
-/// Would `values`, serialized compactly one after another, take more than
-/// [`MAX_JSON_SIZE`] bytes?
+/// Would `value`, serialized compactly, take more than [`MAX_JSON_SIZE`] bytes?
 ///
 /// Serialization recurses, so callers check [`MAX_JSON_DEPTH`] first; within that bound the
 /// recursion is shallow.
-fn exceeds_max_size<'a>(values: impl IntoIterator<Item = &'a Value>) -> bool {
+fn serializes_past_max_size<T: Serialize + ?Sized>(value: &T) -> bool {
     let mut budget = SizeBudget {
         remaining: MAX_JSON_SIZE,
     };
     // Any serialization failure is treated as over the bound: fail closed.
-    values
-        .into_iter()
-        .any(|value| serde_json::to_writer(&mut budget, value).is_err())
+    serde_json::to_writer(&mut budget, value).is_err()
 }
 
 /// Refuses a JSON document nested more deeply than [`MAX_JSON_DEPTH`], or larger than
@@ -1125,7 +1219,7 @@ pub(crate) fn check_json_bounds(doc: &Value) -> Result<(), DTGCredentialError> {
         Err(DTGCredentialError::JsonTooDeep {
             max: MAX_JSON_DEPTH,
         })
-    } else if exceeds_max_size([doc]) {
+    } else if serializes_past_max_size(doc) {
         Err(DTGCredentialError::JsonTooLarge { max: MAX_JSON_SIZE })
     } else {
         Ok(())
@@ -2016,11 +2110,15 @@ impl DTGCommon {
     }
 
     /// Refuses a credential whose open JSON members take the document past
-    /// [`MAX_JSON_DEPTH`], or together serialize to more than [`MAX_JSON_SIZE`] bytes.
+    /// [`MAX_JSON_DEPTH`], or which as a whole would serialize to more than
+    /// [`MAX_JSON_SIZE`] bytes.
     ///
     /// Every other member is a type this library defines, none more than four levels deep,
-    /// so the open members are the only place the depth bound can be crossed, and the only
-    /// members whose size a counterparty controls without limit.
+    /// so the open members are the only place the depth bound can be crossed. They are not
+    /// the only place size can be: a modelled list — a VAC's `actions`, a VDC's `scope`, the
+    /// `type` and `@context` arrays — or a modelled string is as long as a counterparty
+    /// makes it. So size is measured over the whole credential, `proof` included, the same
+    /// bound [`check_json_bounds`] applies to a document handed in as JSON.
     fn check_bounds(&self) -> Result<(), DTGCredentialError> {
         // The document is depth 1, so a top-level member sits at 2, a member of
         // `credentialSubject` at 3, and `object.value` at 4.
@@ -2036,11 +2134,12 @@ impl DTGCommon {
             roots.extend(subject.extra.values().map(|member| (member, 3)));
         }
 
-        if exceeds_max_depth(roots.iter().copied()) {
+        // Depth first, without recursing: measuring the size serializes, which recurses.
+        if exceeds_max_depth(roots) {
             Err(DTGCredentialError::JsonTooDeep {
                 max: MAX_JSON_DEPTH,
             })
-        } else if exceeds_max_size(roots.iter().map(|(value, _)| *value)) {
+        } else if serializes_past_max_size(self) {
             Err(DTGCredentialError::JsonTooLarge { max: MAX_JSON_SIZE })
         } else {
             Ok(())
