@@ -961,7 +961,7 @@ impl DTGCredential {
 
         let mut options = SignOptions::new();
         if let Some(ts) = create_time {
-            options = options.with_created(ts);
+            options = options.with_created(ts.into());
         }
 
         let proof = DataIntegrityProof::sign(self, signing_secret, options).await?;

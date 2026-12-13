@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-13
+
+**Breaking:** moves to the affinidi-tdk 0.55 generation — see *Changed (breaking)* below.
+
+### Changed (breaking)
+
+- **Moved to the affinidi-tdk 0.55 generation** (affinidi/affinidi-tdk-rs#1246).
+  `affinidi-data-integrity` 0.10 → 0.11, with the `affinidi-tdk` dev-dependency
+  0.53 → 0.55. `DataIntegrityProof`, `SignOptions` and `VerifyOptions` appear in this
+  crate's API, so a caller has to move to the same generation. `sign` still takes a
+  `chrono` creation time and hands it to the signer as the same instant; the proof's
+  `created` is written as before (whole seconds, `Z`). `chrono` now names its `serde`
+  feature itself, which it had only through affinidi-data-integrity. Needed by VTI's move
+  to the same generation.
+
 ### Added
 
 - `MAX_JSON_SIZE` (1 MiB) and `DTGCredentialError::JsonTooLarge`: a whole credential held
