@@ -6,14 +6,12 @@
 //! parsed or validated ([`MAX_GRANT_ENTRIES`], [`MAX_GRANT_ENTRY_LEN`]), with the whole
 //! credential under [`MAX_JSON_SIZE`].
 
-use std::time::{Duration as StdDuration, Instant};
-
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use dtg_credentials::{
     DTGCredential, DTGCredentialError, IssuerScope, MAX_GRANT_ENTRIES, MAX_GRANT_ENTRY_LEN,
     MAX_JSON_SIZE, authority, delegation,
 };
 use serde_json::Value;
+use std::time::{Duration as StdDuration, Instant, SystemTime};
 
 const ROOM: &str = "did:webvh:zroom:example.com:rooms:7f3a";
 const BOB: &str = "did:key:zBob";
@@ -31,8 +29,9 @@ const GENEROUS: StdDuration = StdDuration::from_secs(10);
 /// is still digested, which is what makes the chain walk reach the subset test.
 const HUGE: usize = 100_000;
 
-fn t(h: i64) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 6, 10, 0, 0).unwrap() + Duration::hours(h)
+/// `h` hours after 2026-01-06T10:00:00Z (before it when negative).
+fn t(h: i64) -> SystemTime {
+    affinidi_time::from_unix_seconds(1_767_693_600 + h * 3600).unwrap()
 }
 
 fn entries(n: usize) -> Vec<String> {

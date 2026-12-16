@@ -11,18 +11,19 @@
 
 use affinidi_data_integrity::{DataIntegrityProof, SignOptions};
 use affinidi_secrets_resolver::secrets::Secret;
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use dtg_credentials::{
     DTGCredential, DTGCredentialError, IssuerScope, verify_grant_with_public_key,
 };
 use serde_json::{Value, json};
+use std::time::SystemTime;
 
 const ISSUER: &str = "did:example:community";
 const SUBJECT: &str = "did:example:member";
 const SOMEONE_ELSE: &str = "did:example:someone-else";
 
-fn t(h: i64) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 6, 10, 0, 0).unwrap() + Duration::hours(h)
+/// `h` hours after 2026-01-06T10:00:00Z (before it when negative).
+fn t(h: i64) -> SystemTime {
+    affinidi_time::from_unix_seconds(1_767_693_600 + h * 3600).unwrap()
 }
 
 /// A fresh key whose verification method is `method`.

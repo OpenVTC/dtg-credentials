@@ -327,13 +327,13 @@ grant.sign(&community_key, None).await?;
 // Member side: verify the grant before answering it. `grant_json` is the JSON the
 // community sent — the wire form, not a parse of it — and the key is resolved
 // from the community's DID document.
-verify_grant_with_public_key(&grant_json, &community_public_key, Utc::now())?;
+verify_grant_with_public_key(&grant_json, &community_public_key, SystemTime::now())?;
 
 // Then acknowledge it, as yourself. The parties are read off the grant, so the
 // two halves cannot disagree about who they are between, and a grant naming
 // anyone but `member_did` is refused.
 let mut ack = DTGCredential::new_member_vmc_for(
-  &grant_json, &member_did, IssuerScope::Directed, Utc::now(), valid_until,
+  &grant_json, &member_did, IssuerScope::Directed, SystemTime::now(), valid_until,
 )?
   .with_id(format!("urn:uuid:{}", Uuid::new_v4()));
 ack.sign(&member_key, None).await?;
@@ -373,14 +373,14 @@ standing authority.
 let root = DTGCredential::new_vac(
   room_did, IssuerScope::Public, bob_did, room_did.clone(),
   vec!["read".into(), "write".into(), "curate".into()],
-  now, now + Duration::days(30),   // validUntil is REQUIRED on a VAC
+  now, now + Duration::from_secs(30 * 86_400),   // validUntil is REQUIRED on a VAC
 )?;
 
 // Bob equips his agent with strictly less, bound to that agent, and forbids the
 // agent attenuating it any further.
 let agent = root.attenuate(
   IssuerScope::Directed, agent_did, vec!["read".into()],
-  now, now + Duration::hours(4),
+  now, now + Duration::from_secs(4 * 3600),
   Some(0),                         // maxAttenuation
 )?;
 ```
@@ -392,7 +392,7 @@ hand. `authority::verify_chain` is where the security of this credential lives:
 ```Rust
 let permitted = verify_chain(
   &[agent, root],   // leaf first; the holder presents every link
-  room_did, room_did, "read", agent_did, Utc::now(),
+  room_did, room_did, "read", agent_did, SystemTime::now(),
 )?;
 ```
 
@@ -434,7 +434,7 @@ so it is a VAC the community issues: `scope` the community's own DID, `actions` 
 ```Rust
 let vetter = DTGCredential::new_community_role_vac(
   community_did.clone(), IssuerScope::Directed, member_did.clone(), "vetter",
-  now, now + Duration::days(90),
+  now, now + Duration::from_secs(90 * 86_400),
 )?;   // issuerScope "directed"; authority { scope: community_did, actions: ["role:vetter"] }
 
 verify_chain(&[vetter], &community_did, &community_did, "role:vetter", &member_did, now)?;
@@ -463,7 +463,7 @@ Like membership, a delegation is a **pair**:
 ```Rust
 // Alice appoints her agent, permitting one further hop.
 let grant = DTGCredential::new_vdc(
-  alice_did, IssuerScope::Directed, agent_did, now, now + Duration::days(90),
+  alice_did, IssuerScope::Directed, agent_did, now, now + Duration::from_secs(90 * 86_400),
   vec!["schedule:read".into(), "schedule:propose".into()],
   Some(1),                          // maxDepth; None or 0 prohibits re-delegation
 )?;
@@ -490,7 +490,7 @@ delegation rather than minting one.
 ```Rust
 let sub = grant.redelegate(IssuerScope::Directed, subagent_did, vec!["schedule:read".into()], now, until)?;
 
-let appointed = delegation::verify_chain(&[sub, grant], alice_did, "schedule:read", Utc::now())?;
+let appointed = delegation::verify_chain(&[sub, grant], alice_did, "schedule:read", SystemTime::now())?;
 assert_eq!(appointed.principal, alice_did);   // the acts are attributed to Alice
 ```
 

@@ -7,17 +7,18 @@
 //! rather than a generic failure, because a verifier's logs are where an escalation attempt
 //! becomes visible.
 
-use chrono::{Duration, TimeZone, Utc};
 use dtg_credentials::authority::{AuthorityError, MAX_CHAIN_DEPTH, verify_chain};
 use dtg_credentials::{DTGCredential, DTGCredentialError, DTGCredentialType, IssuerScope};
+use std::time::{Duration, SystemTime};
 
 const ROOM: &str = "did:webvh:zroom:example.com:rooms:7f3a";
 const BOB: &str = "did:key:zBob";
 const AGENT: &str = "did:key:zBobAgent";
 const MALLORY: &str = "did:key:zMallory";
 
-fn t(h: i64) -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 6, 10, 0, 0).unwrap() + Duration::hours(h)
+/// `h` hours after 2026-01-06T10:00:00Z (before it when negative).
+fn t(h: i64) -> SystemTime {
+    affinidi_time::from_unix_seconds(1_767_693_600 + h * 3600).unwrap()
 }
 
 /// The room grants Bob read+write+curate for a month.
@@ -145,8 +146,8 @@ fn a_window_narrower_than_a_second_is_refused() {
         BOB.into(),
         ROOM.into(),
         vec!["read".into()],
-        t(0) + Duration::milliseconds(100),
-        t(0) + Duration::milliseconds(900),
+        t(0) + Duration::from_millis(100),
+        t(0) + Duration::from_millis(900),
     )
     .unwrap_err();
     assert!(
@@ -602,7 +603,8 @@ fn a_superseded_parent_digest_is_reported_as_malformed() {
 }
 
 /// Attenuating a VAC that arrived from a counterparty must digest the bytes received, not
-/// a re-serialisation of the parse. A normalized timestamp is enough to make the two differ.
+/// a re-serialisation of the parse. Until 0.19 a re-spelled timestamp was enough to make the
+/// two differ.
 #[test]
 fn attenuating_from_json_digests_the_wire_form() {
     let root = root_grant();
@@ -630,6 +632,29 @@ fn attenuating_from_json_digests_the_wire_form() {
         "the parent digest must cover the VAC as it arrived"
     );
     assert_eq!(agent.issuer(), BOB, "the holder is read off the parent");
+}
+
+/// A parent whose `validUntil` is present but unreadable is refused rather than read as
+/// never expiring, which would let the derived VAC outlive it.
+#[test]
+fn attenuating_from_json_refuses_an_unreadable_parent_expiry() {
+    let mut received = serde_json::to_value(root_grant().credential()).unwrap();
+    received["validUntil"] = serde_json::Value::String("2026-01-06T10:00:00+0000".to_string());
+
+    let err = DTGCredential::attenuate_from_json(
+        &received,
+        IssuerScope::Directed,
+        AGENT.into(),
+        vec!["read".into()],
+        t(0),
+        t(24 * 365 * 100),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, DTGCredentialError::NotAnAuthorityCredential),
+        "{err:?}"
+    );
 }
 
 /// The wire-form path enforces the same narrowing rules as the in-process one.

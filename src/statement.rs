@@ -40,9 +40,9 @@
 //! membership, admission or personhood, and is not proof that a trust task completed. A
 //! predicate named `mayActFor` is a string.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::SystemTime;
 
 use crate::create::{check_window, check_witness_session, issuer_of};
 use crate::{
@@ -432,8 +432,8 @@ impl DTGCredential {
         subject: String,
         predicate: impl Into<String>,
         object: StatementObject,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
     ) -> Result<Self, DTGCredentialError> {
         check_window(valid_from, valid_until)?;
         let predicate = predicate.into();
@@ -481,8 +481,8 @@ impl DTGCredential {
         issuer_scope: IssuerScope,
         subject: String,
         endorsement: Value,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
     ) -> Result<Self, DTGCredentialError> {
         Self::new_vsc(
             issuer,
@@ -535,8 +535,8 @@ impl DTGCredential {
         issuer_scope: IssuerScope,
         witnessed: &Value,
         session: &Value,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
         witness_context: Option<WitnessContext>,
     ) -> Result<Self, DTGCredentialError> {
         check_window(valid_from, valid_until)?;
@@ -592,8 +592,8 @@ impl DTGCredential {
         subject: String,
         vetting: Value,
         session: &Value,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
     ) -> Result<Self, DTGCredentialError> {
         check_window(valid_from, valid_until)?;
         check_minimum_scope(VETTED_V1, issuer_scope)?;
@@ -630,8 +630,8 @@ impl DTGCredential {
         issuer_scope: IssuerScope,
         presented: &Value,
         session: &Value,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
     ) -> Result<Self, DTGCredentialError> {
         check_window(valid_from, valid_until)?;
         check_minimum_scope(PRESENTED_V1, issuer_scope)?;

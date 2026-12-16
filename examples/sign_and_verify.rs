@@ -12,8 +12,8 @@ use affinidi_tdk::{
     dids::{DID, KeyType},
 };
 use anyhow::Result;
-use chrono::Utc;
 use dtg_credentials::{DTGCredential, IssuerScope};
+use std::time::SystemTime;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -35,7 +35,7 @@ async fn main() -> Result<()> {
         issuer_did.clone(),
         IssuerScope::Directed,
         "did:example:subject".to_string(),
-        Utc::now(),
+        SystemTime::now(),
         None,
     );
     println!("*************************************************************************");
