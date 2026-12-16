@@ -7,13 +7,14 @@ use affinidi_data_integrity::{DataIntegrityError, SignOptions, VerifyOptions};
 use affinidi_did_common::scid::same_reference;
 #[cfg(feature = "affinidi-signing")]
 use affinidi_secrets_resolver::secrets::Secret;
-use chrono::{DateTime, Utc};
+pub use affinidi_time::Rfc3339Timestamp;
 use multibase::Base;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt::Display;
 use std::str::FromStr;
+use std::time::SystemTime;
 use thiserror::Error;
 
 pub mod accept;
@@ -22,6 +23,7 @@ pub mod create;
 pub mod delegation;
 pub mod purposes;
 pub mod statement;
+mod timestamps;
 
 pub use accept::{
     AcceptListEntry, AdditionalMember, PredicateAcceptList, PredicateStatus, RegistryAcceptList,
@@ -353,10 +355,14 @@ pub enum DTGCredentialError {
     /// backdating is how a re-issued credential keeps the date the original took effect.
     ///
     /// Compared at whole seconds, the precision the wire form carries.
-    #[error("validUntil {valid_until} is not after validFrom {valid_from}")]
+    #[error(
+        "validUntil {} is not after validFrom {}",
+        timestamps::display(valid_until),
+        timestamps::display(valid_from)
+    )]
     InvalidValidityWindow {
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
     },
 
     /// A JSON document was nested more deeply than [`MAX_JSON_DEPTH`] allows.
@@ -414,10 +420,13 @@ pub enum DTGCredentialError {
     /// An acknowledgement or acceptance would remain valid after the grant it answers.
     ///
     /// `valid_until` is `None` where the answer was open-ended against a grant that expires.
-    #[error("would remain valid after the grant it answers, which expires at {grant_valid_until}")]
+    #[error(
+        "would remain valid after the grant it answers, which expires at {}",
+        timestamps::display(grant_valid_until)
+    )]
     OutlivesGrant {
-        valid_until: Option<DateTime<Utc>>,
-        grant_valid_until: DateTime<Utc>,
+        valid_until: Option<SystemTime>,
+        grant_valid_until: SystemTime,
     },
 
     /// A proof verified, but was made with a verification method that does not belong to
@@ -432,8 +441,8 @@ pub enum DTGCredentialError {
     },
 
     /// A credential was not in force at the instant it was checked against.
-    #[error("the credential is not valid at {at}")]
-    NotValidAt { at: DateTime<Utc> },
+    #[error("the credential is not valid at {}", timestamps::display(at))]
+    NotValidAt { at: SystemTime },
 
     /// A credential in its wire form lacks a member it needs, or carries one that cannot be
     /// read.
@@ -516,13 +525,14 @@ impl DTGCredential {
         self.credential.subject()
     }
 
-    /// Returns the valid_from timestamp
-    pub fn valid_from(&self) -> DateTime<Utc> {
+    /// The instant the credential is valid from. [DTGCommon::valid_from] holds the text.
+    pub fn valid_from(&self) -> SystemTime {
         self.credential.valid_from()
     }
 
-    /// Returns the valid until timestamp
-    pub fn valid_until(&self) -> Option<DateTime<Utc>> {
+    /// The instant the credential is valid until, if it expires. [DTGCommon::valid_until]
+    /// holds the text.
+    pub fn valid_until(&self) -> Option<SystemTime> {
         self.credential.valid_until()
     }
 
@@ -955,13 +965,13 @@ impl DTGCredential {
     pub async fn sign(
         &mut self,
         signing_secret: &Secret,
-        create_time: Option<DateTime<Utc>>,
+        create_time: Option<SystemTime>,
     ) -> Result<DataIntegrityProof, DTGCredentialError> {
         self.validate()?;
 
         let mut options = SignOptions::new();
         if let Some(ts) = create_time {
-            options = options.with_created(ts.into());
+            options = options.with_created(ts);
         }
 
         let proof = DataIntegrityProof::sign(self, signing_secret, options).await?;
@@ -1363,7 +1373,7 @@ pub fn task_digest_multibase_json(document: &Value) -> Result<String, DTGCredent
 pub fn verify_grant_with_public_key(
     grant: &Value,
     public_key: &[u8],
-    at: DateTime<Utc>,
+    at: SystemTime,
 ) -> Result<(), DTGCredentialError> {
     check_json_bounds(grant)?;
 
@@ -1868,18 +1878,21 @@ pub struct DTGCommon {
     /// `public`, is refused at parse. See [IssuerScope].
     pub issuer_scope: IssuerScope,
 
-    /// ISO 8601 format of when this credentials become valid from
-    #[serde(serialize_with = "iso8601_format", alias = "issuanceDate")]
-    pub valid_from: DateTime<Utc>,
+    /// When this credential becomes valid: an RFC 3339 `date-time`, kept as the text it
+    /// was given so that a received credential re-serializes, and so verifies and digests,
+    /// byte for byte. The constructors write whole seconds in UTC
+    /// (`2025-12-11T00:00:00Z`).
+    #[serde(alias = "issuanceDate")]
+    pub valid_from: Rfc3339Timestamp,
 
-    /// ISO 8601 format of when these credentials are valid to
-    #[serde(serialize_with = "iso8601_format_option")]
+    /// When this credential stops being valid, if it does. Kept as text, like
+    /// [DTGCommon::valid_from].
     #[serde(
         skip_serializing_if = "Option::is_none",
         alias = "expirationDate",
         default
     )]
-    pub valid_until: Option<DateTime<Utc>>,
+    pub valid_until: Option<Rfc3339Timestamp>,
 
     /// Names the trust task exchange this credential cites: the `id` of the document that
     /// initiated the innermost exchange attesting what the credential states (Trust Tasks
@@ -2087,14 +2100,14 @@ impl DTGCommon {
         }
     }
 
-    /// The credential is valid from this timestamp
-    pub fn valid_from(&self) -> DateTime<Utc> {
-        self.valid_from
+    /// The instant the credential is valid from. The field holds the text.
+    pub fn valid_from(&self) -> SystemTime {
+        self.valid_from.system_time()
     }
 
-    /// The credential is valid until this timestamp, if set
-    pub fn valid_until(&self) -> Option<DateTime<Utc>> {
-        self.valid_until
+    /// The instant the credential is valid until, if set. The field holds the text.
+    pub fn valid_until(&self) -> Option<SystemTime> {
+        self.valid_until.as_ref().map(Rfc3339Timestamp::system_time)
     }
 
     /// The `id` naming the trust task exchange this credential cites, if set. See
@@ -2158,8 +2171,8 @@ impl DTGCredential {
         type_: DTGCredentialType,
         issuer: String,
         issuer_scope: IssuerScope,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
         credential_subject: CredentialSubject,
     ) -> Self {
         DTGCredential {
@@ -2176,8 +2189,8 @@ impl DTGCredential {
                 id: None,
                 issuer,
                 issuer_scope,
-                valid_from,
-                valid_until,
+                valid_from: timestamps::stamp(valid_from),
+                valid_until: valid_until.map(timestamps::stamp),
                 task_context: None,
                 #[cfg(feature = "context-v3")]
                 salt: Some(fresh_salt()),
@@ -2256,34 +2269,6 @@ impl TryFrom<DTGCommon> for DTGCredential {
         };
         credential.check_conformance()?;
         Ok(credential)
-    }
-}
-
-/// This correctly formats timestamps into the correct iso8601 specification for W3C Verifiable
-/// Credentials
-fn iso8601_format<S>(timestamp: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    s.serialize_str(
-        timestamp
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-            .as_str(),
-    )
-}
-
-fn iso8601_format_option<S>(timestamp: &Option<DateTime<Utc>>, s: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    if let Some(timestamp) = timestamp {
-        s.serialize_str(
-            timestamp
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-                .as_str(),
-        )
-    } else {
-        s.serialize_none()
     }
 }
 
@@ -2542,10 +2527,10 @@ mod tests {
         check_predicate_iri, check_type, decode_digest_multibase, digest_multibase_json,
         digests_match,
     };
-    use chrono::{DateTime, Utc};
     use multibase::Base;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
+    use std::time::{Duration, SystemTime};
 
     #[test]
     fn test_vmc_vc_1_deserialize() {
@@ -2610,9 +2595,7 @@ mod tests {
             "did:example:issuer".to_string(),
             IssuerScope::Public,
             "did:example:subject".to_string(),
-            DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap(),
             None,
             false,
         );
@@ -3238,8 +3221,7 @@ mod tests {
         assert_eq!(cred.issuer_scope(), IssuerScope::Public);
         assert_eq!(cred.subject(), "did:example:subject");
         assert_eq!(
-            cred.valid_from()
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            affinidi_time::format_rfc3339_secs(cred.valid_from()).unwrap(),
             "2024-06-18T10:00:00Z"
         );
         assert_eq!(cred.valid_until(), None);
@@ -3256,9 +3238,7 @@ mod tests {
         let cred = parse(vc).unwrap();
 
         assert_eq!(
-            cred.valid_until()
-                .unwrap()
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            affinidi_time::format_rfc3339_secs(cred.valid_until().unwrap()).unwrap(),
             "2030-01-01T00:00:00Z"
         );
     }
@@ -3275,7 +3255,7 @@ mod tests {
             "did:example:issuer".to_string(),
             IssuerScope::Pairwise,
             "did:example:subject".to_string(),
-            Utc::now(),
+            SystemTime::now(),
             None,
         );
         cred.credential_mut().type_[2] = "StatementCredential".to_string();
@@ -3285,7 +3265,7 @@ mod tests {
             "did:example:community".to_string(),
             IssuerScope::Public,
             "did:example:member".to_string(),
-            Utc::now(),
+            SystemTime::now(),
             None,
             false,
         );
@@ -3305,7 +3285,7 @@ mod tests {
                 "did:example:community".to_string(),
                 scope,
                 "did:example:member".to_string(),
-                Utc::now(),
+                SystemTime::now(),
                 None,
                 false,
             )
@@ -3337,7 +3317,7 @@ mod tests {
                     "did:example:community".to_string(),
                     IssuerScope::Directed,
                     "did:example:member".to_string(),
-                    Utc::now(),
+                    SystemTime::now(),
                     None,
                     false,
                 )
@@ -3352,7 +3332,7 @@ mod tests {
                 grant,
                 "did:example:member",
                 IssuerScope::Pairwise,
-                Utc::now(),
+                SystemTime::now(),
                 None,
             )
         };
@@ -3426,9 +3406,7 @@ mod tests {
             "did:example:issuer".to_string(),
             IssuerScope::Pairwise,
             "did:example:subject".to_string(),
-            DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap(),
             None,
         );
 
@@ -3451,9 +3429,7 @@ mod tests {
             "did:example:issuer".to_string(),
             IssuerScope::Pairwise,
             "did:example:someone-else".to_string(),
-            DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap(),
             None,
         );
         assert_ne!(digest, other.digest_multibase().unwrap());
@@ -3461,9 +3437,7 @@ mod tests {
 
     #[test]
     fn test_verify_digest() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let vrc = DTGCredential::new_vrc(
             "did:example:issuer".to_string(),
@@ -3506,9 +3480,7 @@ mod tests {
 
     #[test]
     fn test_verify_digest_without_digest() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let vrc = DTGCredential::new_vrc(
             "did:example:issuer".to_string(),
@@ -3545,9 +3517,7 @@ mod tests {
             "did:example:community".to_string(),
             IssuerScope::Public,
             "did:example:member".to_string(),
-            DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap(),
             None,
             false,
         )
@@ -3586,9 +3556,7 @@ mod tests {
             "did:example:community".to_string(),
             IssuerScope::Public,
             "did:example:member".to_string(),
-            DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap(),
             None,
             false,
         )
@@ -3667,7 +3635,7 @@ mod tests {
             "did:example:community".to_string(),
             IssuerScope::Public,
             "did:example:member".to_string(),
-            Utc::now(),
+            SystemTime::now(),
             None,
             false,
         );
@@ -3687,9 +3655,7 @@ mod tests {
     /// complete membership edge, and the parties are mirrored across the two halves.
     #[test]
     fn test_member_vmc_acknowledges_its_grant() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let grant = DTGCredential::new_vmc(
             "did:example:community".to_string(),
@@ -3727,9 +3693,7 @@ mod tests {
     /// as a credential in its own right; what fails is the binding.
     #[test]
     fn test_acknowledges_rejects_a_mismatched_pair() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let grant = DTGCredential::new_vmc(
             "did:example:community".to_string(),
@@ -3777,7 +3741,7 @@ mod tests {
             "did:example:community".to_string(),
             IssuerScope::Public,
             "did:example:member".to_string(),
-            valid_from + chrono::Duration::days(365),
+            valid_from + Duration::from_secs(365 * 86_400),
             None,
             false,
         );
@@ -3805,12 +3769,8 @@ mod tests {
     /// it must reach the wire.
     #[test]
     fn a_vdc_carries_the_credential_status_it_is_given() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let valid_until = DateTime::parse_from_rfc3339("2026-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
+        let valid_until = affinidi_time::parse_rfc3339("2026-12-11T00:00:00Z").unwrap();
 
         let status = serde_json::json!({
             "id": "https://delegator.example/status#12",
@@ -3858,7 +3818,7 @@ mod tests {
             "did:example:community".to_string(),
             IssuerScope::Public,
             "did:example:member".to_string(),
-            Utc::now(),
+            SystemTime::now(),
             None,
             false,
         );
@@ -3875,8 +3835,8 @@ mod tests {
             "did:example:delegator".to_string(),
             IssuerScope::Directed,
             "did:example:delegate".to_string(),
-            Utc::now(),
-            Utc::now() + chrono::Duration::days(1),
+            SystemTime::now(),
+            SystemTime::now() + Duration::from_secs(86_400),
             vec!["sign:invoices".to_string()],
             None,
         )
@@ -3891,9 +3851,7 @@ mod tests {
     /// and this pins that it survives.
     #[test]
     fn credential_status_survives_a_round_trip() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let mut grant = wire(&DTGCredential::new_vmc(
             "did:example:community".to_string(),
@@ -3928,9 +3886,7 @@ mod tests {
     /// [`DTGCommon::extra`]. `credentialSchema` stands in for the open set of them.
     #[test]
     fn unmodelled_top_level_members_survive_a_round_trip() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let mut grant = wire(&DTGCredential::new_vmc(
             "did:example:community".to_string(),
@@ -3959,25 +3915,20 @@ mod tests {
 
     /// # Why the wire form is still what gets digested
     ///
-    /// [`DTGCommon::extra`] closed the dropped-member hazard, but not the whole of it. A
-    /// timestamp is *normalized* on the way out — `2025-12-11T00:00:00.000+00:00` and
-    /// `2025-12-11T00:00:00Z` are the same instant and parse to the same
-    /// [`chrono::DateTime`], and this library re-serializes both as the latter. The
-    /// document that comes back out is therefore equivalent to the one that went in, and
-    /// hashes differently.
+    /// [`DTGCommon::extra`] closed the dropped-member hazard. Until 0.19 a timestamp was
+    /// also *normalized* on the way out: `2025-12-11T00:00:00.000+00:00` and
+    /// `2025-12-11T00:00:00Z` are the same instant, and the model re-serialized both as the
+    /// latter, so the document that came back out hashed differently from the one that went
+    /// in. An acknowledgement built by digesting the *parsed* grant would have carried a
+    /// digest over a document the community never issued.
     ///
-    /// An acknowledgement built by digesting the *parsed* grant would carry a digest over a
-    /// document the community never issued, and the community would rightly refuse it.
-    /// Silently: both credentials verify, and only the digest comparison fails, with
-    /// nothing to say why.
-    ///
-    /// So `new_member_vmc` takes the wire form, and this pins that it digests what it was
-    /// handed rather than what it could parse.
+    /// The model now keeps a timestamp's text ([`Rfc3339Timestamp`]), which closes that
+    /// too. `new_member_vmc_for` still takes the wire form, so that it digests exactly what
+    /// it was handed whatever the model may come to drop; this pins both: the
+    /// acknowledgement digests the grant as it arrived, and the parsed grant now agrees.
     #[test]
     fn the_acknowledgement_digests_the_grant_as_it_arrived() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let mut grant = wire(&DTGCredential::new_vmc(
             "did:example:community".to_string(),
@@ -3990,13 +3941,12 @@ mod tests {
         // The same instant, spelled the way another implementation might.
         grant["validFrom"] = Value::String("2025-12-11T00:00:00.000+00:00".to_string());
 
-        // The parse normalizes it — this is the hazard, asserted rather than assumed.
+        // The parse keeps the spelling: the old normalization hazard is gone.
         let parsed: DTGCredential = serde_json::from_value(grant.clone()).expect("parses");
-        assert_ne!(
+        assert_eq!(
             wire(&parsed).get("validFrom"),
             grant.get("validFrom"),
-            "the model is expected to normalize the timestamp; if it now round-trips \
-             verbatim, this test has stopped guarding anything"
+            "the model must keep a timestamp's text as it arrived"
         );
 
         let ack = DTGCredential::new_member_vmc_for(
@@ -4013,10 +3963,10 @@ mod tests {
             Some(digest_multibase_json(&grant).unwrap().as_str()),
             "the acknowledgement must digest the grant as received"
         );
-        assert_ne!(
+        assert_eq!(
             ack.subject_digest(),
             Some(parsed.digest_multibase().unwrap().as_str()),
-            "digesting the parsed model would produce a digest the community cannot match"
+            "the parsed grant digests as it arrived"
         );
     }
 
@@ -4026,9 +3976,7 @@ mod tests {
             "did:example:community".to_string(),
             IssuerScope::Public,
             "did:example:member".to_string(),
-            DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap(),
             None,
             false,
         )
@@ -4044,9 +3992,7 @@ mod tests {
     /// reciprocal, not by this.
     #[test]
     fn test_acknowledges_is_membership_only() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let grant = DTGCredential::new_vmc(
             "did:example:community".to_string(),
@@ -4101,9 +4047,7 @@ mod tests {
     /// that verifies as a credential and completes no edge.
     #[test]
     fn test_new_member_vmc_refuses_a_non_grant() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let vrc = DTGCredential::new_vrc(
             "did:example:a".to_string(),
@@ -4207,9 +4151,7 @@ mod tests {
     /// only discriminator where both endpoints are C-DIDs, as in VTN membership.
     #[test]
     fn test_the_two_halves_round_trip_over_the_wire() {
-        let valid_from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let valid_from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
 
         let grant = DTGCredential::new_vmc(
             "did:example:community".to_string(),
@@ -4251,11 +4193,9 @@ mod tests {
 
     #[test]
     fn test_iso8601_format_option() {
-        let now: DateTime<Utc> = DateTime::parse_from_rfc3339(
-            &Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        )
-        .unwrap()
-        .to_utc();
+        // Whole seconds: the precision the wire form carries.
+        let now = affinidi_time::from_unix_seconds(affinidi_time::unix_seconds(SystemTime::now()))
+            .unwrap();
         let vrc = |valid_until| {
             DTGCredential::new_vrc(
                 "did:example:issuer".to_string(),
@@ -4266,9 +4206,9 @@ mod tests {
             )
         };
 
-        let value = serde_json::to_value(vrc(Some(now + chrono::Duration::days(1)))).unwrap();
+        let value = serde_json::to_value(vrc(Some(now + Duration::from_secs(86_400)))).unwrap();
         let cred2: DTGCommon = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(cred2.valid_until, Some(now + chrono::Duration::days(1)));
+        assert_eq!(cred2.valid_until(), Some(now + Duration::from_secs(86_400)));
 
         let value = serde_json::to_value(vrc(None)).unwrap();
         let cred2: DTGCommon = serde_json::from_value(value.clone()).unwrap();
@@ -4286,11 +4226,11 @@ mod tests {
             "did:example:issuer".to_string(),
             IssuerScope::Pairwise,
             "did:example:subject".to_string(),
-            Utc::now(),
+            SystemTime::now(),
             None,
         );
 
-        assert!(cred.sign(&secret, Some(Utc::now())).await.is_ok());
+        assert!(cred.sign(&secret, Some(SystemTime::now())).await.is_ok());
 
         assert!(
             cred.verify_proof_with_public_key(secret.get_public_bytes())
@@ -4322,12 +4262,12 @@ mod tests {
             "did:example:issuer".to_string(),
             IssuerScope::Pairwise,
             "did:example:subject".to_string(),
-            Utc::now(),
+            SystemTime::now(),
             None,
         )
         .with_id("urn:uuid:1e2d3c4b-5a69-4788-9099-aabbccddeeff");
 
-        cred.sign(&secret, Some(Utc::now()))
+        cred.sign(&secret, Some(SystemTime::now()))
             .await
             .expect("signing a credential that carries an id");
         assert!(
@@ -4357,11 +4297,11 @@ mod tests {
             "did:example:issuer".to_string(),
             IssuerScope::Pairwise,
             "did:example:subject".to_string(),
-            Utc::now(),
+            SystemTime::now(),
             None,
         );
 
-        assert!(cred.sign(&secret, Some(Utc::now())).await.is_err());
+        assert!(cred.sign(&secret, Some(SystemTime::now())).await.is_err());
     }
 
     #[cfg(feature = "affinidi-signing")]
@@ -4374,7 +4314,7 @@ mod tests {
             "did:example:issuer".to_string(),
             IssuerScope::Pairwise,
             "did:example:subject".to_string(),
-            Utc::now(),
+            SystemTime::now(),
             None,
         );
 
@@ -4391,9 +4331,7 @@ mod tests {
     /// window, so `validate` is where one is caught for them.
     #[test]
     fn validate_refuses_an_inverted_window() {
-        let from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
         let vmc = |valid_from, valid_until| {
             DTGCredential::new_vmc(
                 "did:example:community".to_string(),
@@ -4406,7 +4344,7 @@ mod tests {
         };
 
         assert!(matches!(
-            vmc(from, Some(from - chrono::Duration::hours(1))).validate(),
+            vmc(from, Some(from - Duration::from_secs(3600))).validate(),
             Err(DTGCredentialError::InvalidValidityWindow { .. })
         ));
         assert!(matches!(
@@ -4417,7 +4355,7 @@ mod tests {
         // Open-ended, and backdated, are both well formed.
         assert!(vmc(from, None).validate().is_ok());
         assert!(
-            vmc(from - chrono::Duration::days(3650), Some(from))
+            vmc(from - Duration::from_secs(3650 * 86_400), Some(from))
                 .validate()
                 .is_ok()
         );
@@ -4425,9 +4363,7 @@ mod tests {
 
     #[test]
     fn new_member_vmc_refuses_an_inverted_window() {
-        let from = DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let from = affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap();
         let grant = DTGCredential::new_vmc(
             "did:example:community".to_string(),
             IssuerScope::Public,
@@ -4443,7 +4379,7 @@ mod tests {
                 "did:example:member",
                 IssuerScope::Directed,
                 from,
-                Some(from - chrono::Duration::hours(1)),
+                Some(from - Duration::from_secs(3600)),
             ),
             Err(DTGCredentialError::InvalidValidityWindow { .. })
         ));
@@ -4461,8 +4397,8 @@ mod tests {
             "did:example:issuer".to_string(),
             IssuerScope::Pairwise,
             "did:example:subject".to_string(),
-            Utc::now(),
-            Some(Utc::now() - chrono::Duration::days(1)),
+            SystemTime::now(),
+            Some(SystemTime::now() - Duration::from_secs(86_400)),
         );
 
         assert!(matches!(

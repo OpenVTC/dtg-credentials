@@ -9,8 +9,9 @@ use crate::{
 };
 use std::collections::HashSet;
 
-use chrono::{DateTime, SubsecRound, Utc};
+use crate::timestamps::whole_secs;
 use serde_json::Value;
+use std::time::SystemTime;
 
 /// Refuses a validity window that closes before, or at the instant, it opens.
 ///
@@ -21,11 +22,11 @@ use serde_json::Value;
 /// Both ends are compared at whole seconds, because that is all the wire form carries: a
 /// window a few hundred milliseconds wide in memory serializes as an empty one.
 pub(crate) fn check_window(
-    valid_from: DateTime<Utc>,
-    valid_until: Option<DateTime<Utc>>,
+    valid_from: SystemTime,
+    valid_until: Option<SystemTime>,
 ) -> Result<(), DTGCredentialError> {
     match valid_until {
-        Some(valid_until) if valid_until.trunc_subsecs(0) <= valid_from.trunc_subsecs(0) => {
+        Some(valid_until) if whole_secs(valid_until) <= whole_secs(valid_from) => {
             Err(DTGCredentialError::InvalidValidityWindow {
                 valid_from,
                 valid_until,
@@ -106,19 +107,19 @@ pub(crate) fn read_timestamp(
     credential: &serde_json::Map<String, Value>,
     name: &str,
     alias: &str,
-) -> Result<Option<DateTime<Utc>>, String> {
+) -> Result<Option<SystemTime>, String> {
     let Some(value) = credential.get(name).or_else(|| credential.get(alias)) else {
         return Ok(None);
     };
     value
         .as_str()
-        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-        .map(|t| Some(t.with_timezone(&Utc)))
+        .and_then(|t| affinidi_time::parse_rfc3339(t).ok())
+        .map(Some)
         .ok_or_else(|| format!("`{name}` is not an RFC 3339 timestamp"))
 }
 
 /// The `validUntil` of a grant in its wire form, if it has one.
-fn grant_valid_until(grant: &Value) -> Result<Option<DateTime<Utc>>, String> {
+fn grant_valid_until(grant: &Value) -> Result<Option<SystemTime>, String> {
     match grant.as_object() {
         Some(object) => read_timestamp(object, "validUntil", "expirationDate"),
         None => Ok(None),
@@ -131,14 +132,14 @@ fn grant_valid_until(grant: &Value) -> Result<Option<DateTime<Utc>>, String> {
 /// Open-ended counts as outliving a grant that expires. Compared at whole seconds, the
 /// precision the wire form carries.
 fn check_within_grant(
-    valid_until: Option<DateTime<Utc>>,
-    grant_valid_until: Option<DateTime<Utc>>,
+    valid_until: Option<SystemTime>,
+    grant_valid_until: Option<SystemTime>,
 ) -> Result<(), DTGCredentialError> {
     let Some(grant_valid_until) = grant_valid_until else {
         return Ok(());
     };
     match valid_until {
-        Some(until) if until.trunc_subsecs(0) <= grant_valid_until.trunc_subsecs(0) => Ok(()),
+        Some(until) if whole_secs(until) <= whole_secs(grant_valid_until) => Ok(()),
         _ => Err(DTGCredentialError::OutlivesGrant {
             valid_until,
             grant_valid_until,
@@ -165,8 +166,8 @@ struct Attenuation {
     issuer_scope: IssuerScope,
     subject: String,
     actions: Vec<String>,
-    valid_from: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    valid_from: SystemTime,
+    valid_until: SystemTime,
     max_attenuation: Option<u32>,
 }
 
@@ -219,8 +220,8 @@ impl DTGCredential {
         issuer: String,
         issuer_scope: IssuerScope,
         subject: String,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
         personhood: bool,
     ) -> Self {
         let mut vmc = Self::build(
@@ -319,8 +320,8 @@ impl DTGCredential {
         grant: &Value,
         member: &str,
         issuer_scope: IssuerScope,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
     ) -> Result<Self, DTGCredentialError> {
         check_window(valid_from, valid_until)?;
 
@@ -431,8 +432,8 @@ impl DTGCredential {
         member: String,
         issuer_scope: IssuerScope,
         community: String,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
     ) -> Result<Self, DTGCredentialError> {
         Ok(Self::build(
             DTGCredentialType::Membership,
@@ -458,8 +459,8 @@ impl DTGCredential {
         issuer: String,
         issuer_scope: IssuerScope,
         subject: String,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
     ) -> Self {
         Self::build(
             DTGCredentialType::Relationship,
@@ -489,8 +490,8 @@ impl DTGCredential {
         issuer: String,
         issuer_scope: IssuerScope,
         subject: String,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
     ) -> Self {
         Self::build(
             DTGCredentialType::Invitation,
@@ -521,7 +522,7 @@ impl DTGCredential {
     /// [DTGCredential::with_max_attenuation] on before signing.
     ///
     /// ```
-    /// # use chrono::{Duration, Utc};
+    /// # use std::time::{Duration, SystemTime};
     /// # use dtg_credentials::{DTGCredential, IssuerScope};
     /// let vac = DTGCredential::new_vac(
     ///     "did:example:room".to_string(),
@@ -529,8 +530,8 @@ impl DTGCredential {
     ///     "did:example:member".to_string(),
     ///     "did:example:room".to_string(),
     ///     vec!["read".to_string(), "write".to_string()],
-    ///     Utc::now(),
-    ///     Utc::now() + Duration::days(30),
+    ///     SystemTime::now(),
+    ///     SystemTime::now() + Duration::from_secs(30 * 86_400),
     /// )
     /// .unwrap();
     /// assert_eq!(vac.credential().authority().unwrap().actions, ["read", "write"]);
@@ -553,8 +554,8 @@ impl DTGCredential {
         subject: String,
         scope: String,
         actions: Vec<String>,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
     ) -> Result<Self, DTGCredentialError> {
         check_window(valid_from, Some(valid_until))?;
 
@@ -592,15 +593,15 @@ impl DTGCredential {
     /// makes a member eligible for is:
     ///
     /// ```
-    /// # use chrono::{Duration, Utc};
+    /// # use std::time::{Duration, SystemTime};
     /// # use dtg_credentials::{DTGCredential, IssuerScope};
     /// let vac = DTGCredential::new_community_role_vac(
     ///     "did:example:community".to_string(),
     ///     IssuerScope::Directed,
     ///     "did:example:member".to_string(),
     ///     "vetter",
-    ///     Utc::now(),
-    ///     Utc::now() + Duration::days(90),
+    ///     SystemTime::now(),
+    ///     SystemTime::now() + Duration::from_secs(90 * 86_400),
     /// )
     /// .unwrap();
     ///
@@ -633,8 +634,8 @@ impl DTGCredential {
         issuer_scope: IssuerScope,
         member: String,
         role: &str,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
     ) -> Result<Self, DTGCredentialError> {
         if role.is_empty() {
             return Err(DTGCredentialError::EmptyAuthorityActions);
@@ -789,8 +790,8 @@ impl DTGCredential {
         issuer_scope: IssuerScope,
         subject: String,
         actions: Vec<String>,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
         max_attenuation: Option<u32>,
     ) -> Result<Self, DTGCredentialError> {
         let parent_grant = self
@@ -832,8 +833,8 @@ impl DTGCredential {
         issuer_scope: IssuerScope,
         subject: String,
         actions: Vec<String>,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
         max_attenuation: Option<u32>,
     ) -> Result<Self, DTGCredentialError> {
         // Before any member is read out: reading clones one, and cloning recurses.
@@ -877,12 +878,10 @@ impl DTGCredential {
                     .map_err(|_| DTGCredentialError::NotAnAuthorityCredential)
             })?;
 
-        let parent_until = object
-            .get("validUntil")
-            .or_else(|| object.get("expirationDate"))
-            .and_then(Value::as_str)
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| t.with_timezone(&Utc));
+        // An expiry that is present but unreadable is refused, never read as no expiry:
+        // that would let the derived VAC outlive its parent.
+        let parent_until = read_timestamp(object, "validUntil", "expirationDate")
+            .map_err(|_| DTGCredentialError::NotAnAuthorityCredential)?;
 
         Self::attenuate_inner(
             parent_grant,
@@ -904,7 +903,7 @@ impl DTGCredential {
     fn attenuate_inner(
         parent_grant: AuthorityGrant,
         holder: String,
-        parent_until: Option<DateTime<Utc>>,
+        parent_until: Option<SystemTime>,
         parent_digest: String,
         derived: Attenuation,
     ) -> Result<Self, DTGCredentialError> {
@@ -955,7 +954,9 @@ impl DTGCredential {
             && valid_until > parent_until
         {
             return Err(DTGCredentialError::AttenuationWidens(format!(
-                "validUntil {valid_until} is beyond the parent's {parent_until}"
+                "validUntil {} is beyond the parent's {}",
+                crate::timestamps::display(&valid_until),
+                crate::timestamps::display(&parent_until)
             )));
         }
 
@@ -1033,8 +1034,8 @@ impl DTGCredential {
         issuer: String,
         issuer_scope: IssuerScope,
         subject: String,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
         scope: Vec<String>,
         max_depth: Option<u32>,
     ) -> Result<Self, DTGCredentialError> {
@@ -1095,8 +1096,8 @@ impl DTGCredential {
         issuer_scope: IssuerScope,
         subject: String,
         scope: Vec<String>,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
     ) -> Result<Self, DTGCredentialError> {
         let parent = self.credential().delegation().ok_or_else(|| {
             DTGCredentialError::MalformedDelegation("not a DelegationCredential".into())
@@ -1125,8 +1126,8 @@ impl DTGCredential {
         issuer_scope: IssuerScope,
         subject: String,
         scope: Vec<String>,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
     ) -> Result<Self, DTGCredentialError> {
         let (delegate, grant, parent_until) = Self::read_delegation_json(parent)?;
 
@@ -1148,13 +1149,13 @@ impl DTGCredential {
     fn redelegate_inner(
         parent_grant: DelegationGrant,
         holder: String,
-        parent_until: Option<DateTime<Utc>>,
+        parent_until: Option<SystemTime>,
         parent_digest: String,
         issuer_scope: IssuerScope,
         subject: String,
         scope: Vec<String>,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
     ) -> Result<Self, DTGCredentialError> {
         check_window(valid_from, Some(valid_until))?;
 
@@ -1203,7 +1204,9 @@ impl DTGCredential {
             && valid_until > parent_until
         {
             return Err(DTGCredentialError::MalformedDelegation(format!(
-                "validUntil {valid_until} is beyond the parent's {parent_until}"
+                "validUntil {} is beyond the parent's {}",
+                crate::timestamps::display(&valid_until),
+                crate::timestamps::display(&parent_until)
             )));
         }
 
@@ -1280,8 +1283,8 @@ impl DTGCredential {
         grant: &Value,
         delegate: &str,
         issuer_scope: IssuerScope,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
     ) -> Result<Self, DTGCredentialError> {
         check_window(valid_from, Some(valid_until))?;
 
@@ -1379,8 +1382,8 @@ impl DTGCredential {
         delegate: String,
         issuer_scope: IssuerScope,
         delegator: String,
-        valid_from: DateTime<Utc>,
-        valid_until: DateTime<Utc>,
+        valid_from: SystemTime,
+        valid_until: SystemTime,
     ) -> Result<Self, DTGCredentialError> {
         Ok(Self::build(
             DTGCredentialType::Delegation,
@@ -1403,7 +1406,7 @@ impl DTGCredential {
     /// Reads the delegate, the grant, and the parent's expiry off a VDC in its wire form.
     fn read_delegation_json(
         doc: &Value,
-    ) -> Result<(String, DelegationGrant, Option<DateTime<Utc>>), DTGCredentialError> {
+    ) -> Result<(String, DelegationGrant, Option<SystemTime>), DTGCredentialError> {
         // Before any member is read out: reading clones one, and cloning recurses.
         crate::check_json_bounds(doc)?;
 
@@ -1452,12 +1455,9 @@ impl DTGCredential {
                 })
             })?;
 
-        let until = object
-            .get("validUntil")
-            .or_else(|| object.get("expirationDate"))
-            .and_then(Value::as_str)
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| t.with_timezone(&Utc));
+        // An expiry that is present but unreadable is refused, never read as no expiry.
+        let until = read_timestamp(object, "validUntil", "expirationDate")
+            .map_err(DTGCredentialError::MalformedDelegation)?;
 
         Ok((delegate, grant, until))
     }
@@ -1473,8 +1473,8 @@ impl DTGCredential {
         issuer: String,
         issuer_scope: IssuerScope,
         subject: String,
-        valid_from: DateTime<Utc>,
-        valid_until: Option<DateTime<Utc>>,
+        valid_from: SystemTime,
+        valid_until: Option<SystemTime>,
     ) -> Self {
         Self::build(
             DTGCredentialType::Persona,
@@ -1493,13 +1493,13 @@ impl DTGCredential {
     /// choice for a credential with no dereferenceable home. This crate does not validate it.
     ///
     /// ```
-    /// # use chrono::Utc;
+    /// # use std::time::SystemTime;
     /// # use dtg_credentials::{DTGCredential, IssuerScope};
     /// let vmc = DTGCredential::new_vmc(
     ///     "did:example:community".to_string(),
     ///     IssuerScope::Public,
     ///     "did:example:member".to_string(),
-    ///     Utc::now(),
+    ///     SystemTime::now(),
     ///     None,
     ///     false,
     /// )
@@ -1579,15 +1579,15 @@ impl DTGCredential {
     /// the common choice.
     ///
     /// ```
-    /// # use chrono::{Duration, Utc};
+    /// # use std::time::{Duration, SystemTime};
     /// # use dtg_credentials::{DTGCredential, IssuerScope};
     /// # use serde_json::json;
     /// let vdc = DTGCredential::new_vdc(
     ///     "did:example:delegator".to_string(),
     ///     IssuerScope::Directed,
     ///     "did:example:delegate".to_string(),
-    ///     Utc::now(),
-    ///     Utc::now() + Duration::days(90),
+    ///     SystemTime::now(),
+    ///     SystemTime::now() + Duration::from_secs(90 * 86_400),
     ///     vec!["sign:invoices".to_string()],
     ///     None,
     /// )
@@ -1659,15 +1659,13 @@ mod tests {
     // Used only by the tests pinning the v1 wire form.
     #[cfg(not(feature = "context-v3"))]
     use crate::WitnessContext;
-    #[cfg(not(feature = "context-v3"))]
-    use chrono::Duration;
-    use chrono::{DateTime, Utc};
     use serde_json::json;
+    #[cfg(not(feature = "context-v3"))]
+    use std::time::Duration;
+    use std::time::SystemTime;
 
-    fn t0() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2025-12-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
+    fn t0() -> SystemTime {
+        affinidi_time::parse_rfc3339("2025-12-11T00:00:00Z").unwrap()
     }
 
     fn vmc() -> DTGCredential {
@@ -2134,7 +2132,7 @@ mod tests {
             "did:example:member".to_string(),
             "vetter",
             t0(),
-            t0() + Duration::days(90),
+            t0() + Duration::from_secs(90 * 86_400),
         )
         .unwrap();
 

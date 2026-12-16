@@ -81,8 +81,9 @@
 
 use std::collections::HashSet;
 
+use crate::timestamps::display;
 use affinidi_did_common::scid::same_reference;
-use chrono::{DateTime, Utc};
+use std::time::SystemTime;
 
 use crate::{DTGCredential, DTGCredentialType};
 
@@ -209,14 +210,18 @@ pub enum AuthorityError {
     },
 
     /// A link outlived its parent.
-    #[error("chain link {index} is valid until {until}, beyond its parent's {parent_until}")]
+    #[error(
+        "chain link {index} is valid until {}, beyond its parent's {}",
+        display(until),
+        display(parent_until)
+    )]
     OutlivesParent {
         /// Position in the chain, leaf first.
         index: usize,
         /// The link's expiry.
-        until: DateTime<Utc>,
+        until: SystemTime,
         /// The parent's expiry.
-        parent_until: DateTime<Utc>,
+        parent_until: SystemTime,
     },
 
     /// The requested scope is not the one the chain confers on.
@@ -249,12 +254,12 @@ pub enum AuthorityError {
     },
 
     /// A link was outside its validity window at the time of the check.
-    #[error("chain link {index} is not valid at {at}")]
+    #[error("chain link {index} is not valid at {}", display(at))]
     NotValidNow {
         /// Position in the chain, leaf first.
         index: usize,
         /// The instant checked against.
-        at: DateTime<Utc>,
+        at: SystemTime,
     },
 
     /// A link carried an empty `actions` list.
@@ -329,7 +334,7 @@ pub fn verify_chain(
     requested_scope: &str,
     requested_action: &str,
     presenter: &str,
-    at: DateTime<Utc>,
+    at: SystemTime,
 ) -> Result<VerifiedAuthority, AuthorityError> {
     if chain.is_empty() {
         return Err(AuthorityError::EmptyChain);

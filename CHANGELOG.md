@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Breaking:** `chrono` is gone from the API and the dependency graph — see *Changed
+(breaking)* below.
+
+### Changed (breaking)
+
+- **Removed `chrono`.** Instants are `std::time::SystemTime`, as in the rest of the
+  affinidi-tdk 0.55 generation, and a credential's dates are
+  `affinidi_time::Rfc3339Timestamp` (re-exported as `dtg_credentials::Rfc3339Timestamp`),
+  which keeps the text it was given. `chrono::DateTime<Utc>` becomes:
+  - `SystemTime` in every constructor's `valid_from` / `valid_until`: `new_vmc`,
+    `new_member_vmc_for`, `new_vrc`, `new_vic`, `new_vpc`, `new_vac`,
+    `new_community_role_vac`, `attenuate`, `attenuate_from_json`, `new_vdc`, `redelegate`,
+    `redelegate_from_json`, `new_delegate_vdc_for`, `new_vsc`, `new_endorses_vsc`,
+    `new_witnessed_vsc`, `new_vetted_vsc` and `new_presented_vsc`;
+  - `SystemTime` in `DTGCredential::sign`'s `create_time`, and in the `at` of
+    `verify_grant_with_public_key`, `authority::verify_chain` and
+    `delegation::verify_chain`;
+  - `SystemTime` from `DTGCredential::valid_from` / `valid_until` and
+    `DTGCommon::valid_from` / `valid_until`;
+  - `Rfc3339Timestamp` in the public fields `DTGCommon::valid_from` and
+    `DTGCommon::valid_until`;
+  - `SystemTime` in the error fields of `DTGCredentialError::InvalidValidityWindow`,
+    `OutlivesGrant` and `NotValidAt`, `AuthorityError::OutlivesParent` and `NotValidNow`,
+    and `DelegationError::OutlivesParent` and `NotValidNow`. Their messages print the
+    instant as RFC 3339 (`2025-12-11T00:00:00Z`) rather than chrono's
+    `2025-12-11 00:00:00 UTC`.
+- The wire form a credential is written in is unchanged: a constructor still writes
+  `validFrom` / `validUntil` in whole seconds with `Z`, dropping any fraction, and a proof's
+  `created` is written as before. `tests/wire_compat.rs` pins credentials written by 0.18.0
+  byte for byte, proofs included.
+- A credential read in keeps its timestamps' text. 0.18.0 rewrote
+  `2025-12-11T05:30:00.500+05:30` as `2025-12-11T00:00:00Z` on the way back out, so a
+  credential another implementation had signed over such a timestamp failed to verify, and
+  its digest changed, once parsed; it now verifies and digests as it arrived.
+- A credential's timestamps are read as RFC 3339 and nothing looser. chrono's reader also
+  took a `+0000` offset, a `UTC` suffix and surrounding whitespace; those are now refused at
+  parse, as `verify_grant_with_public_key` and the other wire-form readers already refused
+  them.
+- An instant passed to a constructor outside the years 0000–9999, which RFC 3339 cannot
+  write, is clamped to the nearest one it can. chrono wrote such a year in a form no reader
+  accepted.
+
+### Security
+
+- `attenuate_from_json` and `redelegate_from_json` refuse a parent whose `validUntil` is
+  present but is not an RFC 3339 timestamp, with `NotAnAuthorityCredential` and
+  `MalformedDelegation`. They read it as no expiry before, which let the derived credential
+  outlive its parent until a verifier walked the chain.
+
 ## [0.18.0] - 2026-12-13
 
 **Breaking:** moves to the affinidi-tdk 0.55 generation — see *Changed (breaking)* below.

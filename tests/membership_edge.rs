@@ -9,23 +9,24 @@
 //! Building is binding, not verification. Nothing here establishes that the community signed
 //! the grant; `verify_grant_with_public_key` does, and the cases at the bottom pin it.
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use dtg_credentials::{
     DTGCredential, DTGCredentialError, DTGCredentialType, IssuerScope, digest_multibase_json,
 };
 use serde_json::{Value, json};
+use std::time::SystemTime;
 
 const COMMUNITY: &str = "did:example:community";
 const MEMBER: &str = "did:example:member";
 const SOMEONE_ELSE: &str = "did:example:someone-else";
 const ATTACKER: &str = "did:example:attacker";
 
-fn t(h: i64) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 6, 10, 0, 0).unwrap() + Duration::hours(h)
+/// `h` hours after 2026-01-06T10:00:00Z (before it when negative).
+fn t(h: i64) -> SystemTime {
+    affinidi_time::from_unix_seconds(1_767_693_600 + h * 3600).unwrap()
 }
 
 /// A community-issued grant in the wire form a member receives. Nobody has signed it.
-fn unsigned_grant(community: &str, member: &str, valid_until: Option<DateTime<Utc>>) -> Value {
+fn unsigned_grant(community: &str, member: &str, valid_until: Option<SystemTime>) -> Value {
     serde_json::to_value(DTGCredential::new_vmc(
         community.into(),
         IssuerScope::Public,

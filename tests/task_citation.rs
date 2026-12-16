@@ -11,13 +11,13 @@
 //! second implementation's output is the only thing a digest vector is worth checking
 //! against, and `witness/session/0.1` prints no document to take one from.
 
-use chrono::{DateTime, TimeZone, Utc};
 use dtg_credentials::{
     DTGCredential, DTGCredentialError, DTGCredentialType, IssuerScope, VETTED_V1, WITNESSED_V1,
     WitnessContext, digest_multibase_json, task_digest_multibase_json,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha512};
+use std::time::{Duration, SystemTime};
 
 /// The `vetting/session/0.1` request example, verbatim.
 const VETTING_SESSION: &str = r#"{
@@ -86,8 +86,8 @@ const ALICE: &str = "did:peer:2.alice-relationship";
 const BOB: &str = "did:peer:2.bob-relationship";
 const SESSION_ID: &str = "urn:uuid:0b6f9e2a-4c1d-4e7b-9a3f-5d2c8e1f7a01";
 
-fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 22, 10, 0, 0).unwrap()
+fn t0() -> SystemTime {
+    affinidi_time::parse_rfc3339("2026-09-22T10:00:00Z").unwrap()
 }
 
 /// Alice's `witness/session` document, opening her session with the witness.
@@ -351,7 +351,7 @@ fn an_inverted_window_is_refused_before_the_session_is_read() {
         &json!(null),
         &json!(null),
         t0(),
-        Some(t0() - chrono::Duration::hours(1)),
+        Some(t0() - Duration::from_secs(3600)),
         None,
     );
     assert!(matches!(

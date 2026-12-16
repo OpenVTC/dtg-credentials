@@ -5,18 +5,18 @@
 //! the feature on, every constructor issues under `v3` with a fresh 32-byte salt, and a
 //! `v3` credential without one, or with one of the wrong length or encoding, is refused.
 
-use chrono::{DateTime, TimeZone, Utc};
 use dtg_credentials::{
     DTG_CONTEXT_V1, DTG_CONTEXT_V2, DTGCredential, DTGCredentialError, IssuerScope,
     W3C_VC_V2_CONTEXT,
 };
 use serde_json::{Value, json};
+use std::time::SystemTime;
 
 /// The context `v3` IRI, spelled out so the feature-off tests can name it too.
 const V3: &str = "https://registry.trustoverip.org/dtg/context/v3";
 
-fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 6, 10, 0, 0).unwrap()
+fn t0() -> SystemTime {
+    affinidi_time::parse_rfc3339("2026-01-06T10:00:00Z").unwrap()
 }
 
 fn grant() -> DTGCredential {

@@ -6,18 +6,19 @@
 //! lets a delegator manufacture a delegate who never agreed to answer for anything. So the
 //! cases below are mostly attacks, and each must be refused with a specific error.
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use dtg_credentials::delegation::{DelegationError, MAX_CHAIN_DEPTH, verify_chain};
 use dtg_credentials::{DTGCredential, DTGCredentialError, IssuerScope};
 use serde_json::Value;
+use std::time::SystemTime;
 
 const ALICE: &str = "did:key:zAlice";
 const AGENT: &str = "did:key:zAliceAgent";
 const SUBAGENT: &str = "did:key:zAliceSubAgent";
 const MALLORY: &str = "did:key:zMallory";
 
-fn t(h: i64) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 6, 10, 0, 0).unwrap() + Duration::hours(h)
+/// `h` hours after 2026-01-06T10:00:00Z (before it when negative).
+fn t(h: i64) -> SystemTime {
+    affinidi_time::from_unix_seconds(1_767_693_600 + h * 3600).unwrap()
 }
 
 fn wire(c: &DTGCredential) -> Value {
@@ -848,8 +849,8 @@ fn a_vdc_round_trips_through_json() {
 }
 
 /// The wire form is what a counterparty digests, so a derivation from a received grant must
-/// hash the bytes rather than the parse. A normalized timestamp is enough to make the two
-/// differ.
+/// hash the bytes rather than the parse. Until 0.19 a re-spelled timestamp was enough to make
+/// the two differ.
 #[test]
 fn redelegating_from_json_digests_the_wire_form() {
     let mut grant = wire(&root_delegation());
@@ -875,4 +876,26 @@ fn redelegating_from_json_digests_the_wire_form() {
         "the parent digest must cover the grant as it arrived"
     );
     assert_eq!(sub.issuer(), AGENT, "the delegate is read off the grant");
+}
+
+/// A grant whose `validUntil` is present but unreadable is refused rather than read as never
+/// expiring, which would let the re-delegation outlive it.
+#[test]
+fn redelegating_from_json_refuses_an_unreadable_parent_expiry() {
+    let mut grant = wire(&root_delegation());
+    grant["validUntil"] = Value::String("2026-01-06T10:00:00UTC".to_string());
+
+    let err = DTGCredential::redelegate_from_json(
+        &grant,
+        IssuerScope::Directed,
+        SUBAGENT.into(),
+        vec!["schedule:read".into()],
+        t(0),
+        t(24 * 365 * 100),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, DTGCredentialError::MalformedDelegation(_)),
+        "{err:?}"
+    );
 }

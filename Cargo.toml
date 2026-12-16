@@ -27,9 +27,11 @@ affinidi-data-integrity = "0.11"
 affinidi-did-common = { version = "0.6", default-features = false }
 affinidi-secrets-resolver = { version = "0.7", optional = true }
 
-# `serde`: the credential dates (de)serialize as chrono values; it was
-# enabled only through affinidi-data-integrity before 0.11 dropped chrono.
-chrono = { version = "0.4", features = ["serde"] }
+# RFC 3339 timestamps over std's `SystemTime`. A credential's `validFrom` and
+# `validUntil` are held as `Rfc3339Timestamp`, which keeps the text it was given, so a
+# received credential re-serializes byte for byte. Already in the graph through
+# affinidi-data-integrity.
+affinidi-time = "0.1.2"
 multibase = "0.9"
 # Draws the `context-v3` salt. Already in the dependency graph (through the affinidi
 # crates), so the feature adds no new crate.

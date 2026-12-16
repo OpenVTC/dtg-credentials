@@ -48,11 +48,11 @@ use chacha20poly1305::{
     ChaCha20Poly1305, Key, Nonce,
     aead::{Aead, KeyInit, Payload},
 };
-use chrono::{Duration, Utc};
 use dtg_credentials::{
     DTGCredential, IssuerScope, authority::verify_chain, delegation, verify_grant_with_public_key,
 };
 use rand::Rng;
+use std::time::{Duration, SystemTime};
 
 // ---------------------------------------------------------------------------------------
 // The host
@@ -179,7 +179,7 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    let now = Utc::now();
+    let now = SystemTime::now();
 
     // Every party is a real did:key with a real signing secret.
     let (room_did, room_secret) = DID::generate_did_key(KeyType::Ed25519)?;
@@ -215,7 +215,7 @@ async fn main() -> Result<()> {
             "admin".into(),
         ],
         now,
-        now + Duration::days(365),
+        now + Duration::from_secs(365 * 86_400),
     )?
     .with_id("urn:uuid:vac-alice");
     alice_vac.sign(&room_secret, None).await?;
@@ -231,7 +231,7 @@ async fn main() -> Result<()> {
         IssuerScope::Public,
         bob_did.clone(),
         now,
-        Some(now + Duration::days(7)),
+        Some(now + Duration::from_secs(7 * 86_400)),
     )
     .with_id("urn:uuid:vic-bob");
     vic.sign(&room_secret, None).await?;
@@ -246,7 +246,7 @@ async fn main() -> Result<()> {
         IssuerScope::Public,
         bob_did.clone(),
         now,
-        Some(now + Duration::days(30)),
+        Some(now + Duration::from_secs(30 * 86_400)),
         false,
     );
     grant.sign(&room_secret, None).await?;
@@ -255,14 +255,18 @@ async fn main() -> Result<()> {
     // serialized after signing and handed over as a `Value`. Bob verifies it first: building
     // an acknowledgement binds to a grant, and does not establish that the room signed it.
     let grant_wire = serde_json::to_value(&grant)?;
-    verify_grant_with_public_key(&grant_wire, room_secret.get_public_bytes(), Utc::now())
-        .context("Bob must verify the room's grant before acknowledging it")?;
+    verify_grant_with_public_key(
+        &grant_wire,
+        room_secret.get_public_bytes(),
+        SystemTime::now(),
+    )
+    .context("Bob must verify the room's grant before acknowledging it")?;
     let mut ack = DTGCredential::new_member_vmc_for(
         &grant_wire,
         &bob_did,
         IssuerScope::Directed,
         now,
-        Some(now + Duration::days(30)),
+        Some(now + Duration::from_secs(30 * 86_400)),
     )?;
     ack.sign(&bob_secret, None).await?;
 
@@ -273,7 +277,7 @@ async fn main() -> Result<()> {
         room_did.clone(),
         vec!["read".into(), "write".into()],
         now,
-        now + Duration::days(30),
+        now + Duration::from_secs(30 * 86_400),
     )?
     .with_id("urn:uuid:vac-bob");
     bob_vac.sign(&room_secret, None).await?;
@@ -291,7 +295,7 @@ async fn main() -> Result<()> {
         &room_did,
         "write",
         &bob_did,
-        Utc::now(),
+        SystemTime::now(),
     )
     .context("Bob's write must be authorized by a chain reaching the room")?;
 
@@ -312,7 +316,7 @@ async fn main() -> Result<()> {
             agent_did.clone(),
             vec!["read".into()],
             now,
-            now + Duration::hours(4),
+            now + Duration::from_secs(4 * 3600),
             None,
         )?
         .with_id("urn:uuid:vac-agent");
@@ -321,8 +325,15 @@ async fn main() -> Result<()> {
 
     // The agent presents the whole chain; the verifier walks it to the room.
     let chain = vec![agent_vac.clone(), bob_vac.clone()];
-    let permitted = verify_chain(&chain, &room_did, &room_did, "read", &agent_did, Utc::now())
-        .context("the agent's chain must verify for read")?;
+    let permitted = verify_chain(
+        &chain,
+        &room_did,
+        &room_did,
+        "read",
+        &agent_did,
+        SystemTime::now(),
+    )
+    .context("the agent's chain must verify for read")?;
 
     let stored = host.get(&room_did, "decision/wd02").expect("record");
     let plaintext = open(&room_key, &stored.sealed, &stored.nonce, &a)?;
@@ -339,7 +350,7 @@ async fn main() -> Result<()> {
         &room_did,
         "write",
         &agent_did,
-        Utc::now(),
+        SystemTime::now(),
     ) {
         Err(e) => println!("  agent `write` correctly refused: {e}"),
         Ok(_) => bail!("the agent must not be able to write"),
@@ -361,7 +372,7 @@ async fn main() -> Result<()> {
         IssuerScope::Directed,
         scheduler_did.clone(),
         now,
-        now + Duration::days(30),
+        now + Duration::from_secs(30 * 86_400),
         vec!["schedule:read".into(), "schedule:propose".into()],
         Some(0), // no re-delegation: Bob keeps the register of who speaks for him
     )?
@@ -373,14 +384,18 @@ async fn main() -> Result<()> {
     // do is produce their signature. So the scheduler countersigns, taking on the
     // accountability that comes with acting in someone else's name.
     let grant_json = serde_json::to_value(appointment.credential())?;
-    verify_grant_with_public_key(&grant_json, bob_secret.get_public_bytes(), Utc::now())
-        .context("the scheduler must verify Bob's appointment before accepting it")?;
+    verify_grant_with_public_key(
+        &grant_json,
+        bob_secret.get_public_bytes(),
+        SystemTime::now(),
+    )
+    .context("the scheduler must verify Bob's appointment before accepting it")?;
     let mut acceptance = DTGCredential::new_delegate_vdc_for(
         &grant_json,
         &scheduler_did,
         IssuerScope::Directed,
         now,
-        now + Duration::days(30),
+        now + Duration::from_secs(30 * 86_400),
     )?
     .with_id("urn:uuid:vdc-scheduler-ack");
     acceptance.sign(&scheduler_secret, None).await?;
@@ -397,7 +412,7 @@ async fn main() -> Result<()> {
         &bob_did,
         "schedule:propose",
         &scheduler_did,
-        Utc::now(),
+        SystemTime::now(),
     )
     .context("the scheduler's appointment must verify")?;
     println!(
@@ -411,7 +426,7 @@ async fn main() -> Result<()> {
         &bob_did,
         "schedule:propose",
         &agent_did,
-        Utc::now(),
+        SystemTime::now(),
     )
     .is_ok()
     {
@@ -428,7 +443,7 @@ async fn main() -> Result<()> {
         &room_did,
         "read",
         &scheduler_did,
-        Utc::now(),
+        SystemTime::now(),
     ) {
         Err(e) => println!("  VDC correctly refused as authority: {e}"),
         Ok(_) => bail!("a VDC must never be read as conferring authority"),
@@ -450,7 +465,7 @@ async fn main() -> Result<()> {
         &room_did,
         "admin",
         &alice_did,
-        Utc::now(),
+        SystemTime::now(),
     )
     .context("only a holder of `admin` may rotate the epoch")?;
 

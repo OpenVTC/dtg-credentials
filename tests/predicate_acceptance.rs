@@ -1,19 +1,19 @@
 //! Predicate acceptance: a verifier accepts a statement only under a predicate it has been
 //! configured to accept, matched byte for byte, and fails closed on everything else.
 
-use chrono::{DateTime, TimeZone, Utc};
 use dtg_credentials::{
     DTGCredential, DTGCredentialError, ENDORSES_V1, IssuerScope, PRESENTED_V1, PredicateAcceptList,
     PredicateStatus, StatementObject, VETTED_V1, WITNESSED_V1,
 };
 use serde_json::{Value, json};
+use std::time::SystemTime;
 
 const ISSUER: &str = "did:example:issuer";
 const SUBJECT: &str = "did:example:subject";
 const OBSERVED: &str = "https://vtc.example/vocab#observedDocument";
 
-fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 30, 10, 0, 0).unwrap()
+fn t0() -> SystemTime {
+    affinidi_time::parse_rfc3339("2026-09-30T10:00:00Z").unwrap()
 }
 
 fn endorsement(scope: IssuerScope) -> DTGCredential {

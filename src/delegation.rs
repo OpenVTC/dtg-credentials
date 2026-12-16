@@ -71,8 +71,9 @@
 
 use std::collections::HashSet;
 
+use crate::timestamps::display;
 use affinidi_did_common::scid::same_reference;
-use chrono::{DateTime, Utc};
+use std::time::SystemTime;
 
 use crate::{DTGCredential, DTGCredentialType};
 
@@ -109,8 +110,8 @@ pub enum DelegationError {
     NoExpiry { index: usize },
 
     /// A link was outside its validity window at the instant asked about.
-    #[error("delegation at index {index} is not valid at {at}")]
-    NotValidNow { index: usize, at: DateTime<Utc> },
+    #[error("delegation at index {index} is not valid at {}", display(at))]
+    NotValidNow { index: usize, at: SystemTime },
 
     /// A link's `parent` did not match the credential presented above it.
     #[error("delegation at index {index} names parent {named}, but {presented} was presented")]
@@ -143,12 +144,14 @@ pub enum DelegationError {
 
     /// A link outlived the delegation it derives from.
     #[error(
-        "delegation at index {index} is valid until {until}, beyond its parent's {parent_until}"
+        "delegation at index {index} is valid until {}, beyond its parent's {}",
+        display(until),
+        display(parent_until)
     )]
     OutlivesParent {
         index: usize,
-        until: DateTime<Utc>,
-        parent_until: DateTime<Utc>,
+        until: SystemTime,
+        parent_until: SystemTime,
     },
 
     /// A re-delegation was made below a VDC that does not permit one.
@@ -244,7 +247,7 @@ pub fn verify_chain(
     principal: &str,
     requested_act: &str,
     presenter: &str,
-    at: DateTime<Utc>,
+    at: SystemTime,
 ) -> Result<VerifiedDelegation, DelegationError> {
     if chain.is_empty() {
         return Err(DelegationError::EmptyChain);

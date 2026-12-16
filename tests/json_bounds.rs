@@ -11,12 +11,12 @@
 //! back ahead of the check aborts this test binary instead of passing quietly. That is also
 //! why these tests are a binary of their own.
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use dtg_credentials::{
     DTGCredential, DTGCredentialError, IssuerScope, MAX_JSON_DEPTH, MAX_JSON_SIZE, StatementObject,
     digest_multibase_json,
 };
 use serde_json::{Value, json};
+use std::time::{Duration, SystemTime};
 
 /// Small enough that recursively cloning or canonicalizing a value [`OVER_DEEP`] levels deep
 /// overflows it in a debug build, and large enough for everything else these tests do.
@@ -33,8 +33,8 @@ const _: () = assert!(MAX_JSON_DEPTH < 127);
 const ISSUER: &str = "did:example:issuer";
 const SUBJECT: &str = "did:example:subject";
 
-fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 6, 10, 0, 0).unwrap()
+fn t0() -> SystemTime {
+    affinidi_time::parse_rfc3339("2026-01-06T10:00:00Z").unwrap()
 }
 
 /// A JSON value `depth` levels deep, counting the value itself as one: `deep(1)` is a
@@ -147,7 +147,7 @@ fn a_credential_status_beyond_the_bound_is_refused() {
         IssuerScope::Directed,
         SUBJECT.into(),
         t0(),
-        t0() + Duration::days(1),
+        t0() + Duration::from_secs(86_400),
         vec!["sign:invoices".into()],
         None,
     )
@@ -222,7 +222,7 @@ fn deriving_from_a_deep_parent_is_refused_without_exhausting_the_stack() {
             ISSUER.into(),
             vec!["read".into()],
             t0(),
-            t0() + Duration::days(1),
+            t0() + Duration::from_secs(86_400),
         )
         .unwrap(),
     )
@@ -235,7 +235,7 @@ fn deriving_from_a_deep_parent_is_refused_without_exhausting_the_stack() {
             IssuerScope::Directed,
             SUBJECT.into(),
             t0(),
-            t0() + Duration::days(1),
+            t0() + Duration::from_secs(86_400),
             vec!["sign:invoices".into()],
             Some(1),
         )
@@ -251,7 +251,7 @@ fn deriving_from_a_deep_parent_is_refused_without_exhausting_the_stack() {
             "did:example:agent".into(),
             vec!["read".into()],
             t0(),
-            t0() + Duration::hours(1),
+            t0() + Duration::from_secs(3600),
             None,
         );
         let redelegated = DTGCredential::redelegate_from_json(
@@ -260,7 +260,7 @@ fn deriving_from_a_deep_parent_is_refused_without_exhausting_the_stack() {
             "did:example:agent".into(),
             vec!["sign:invoices".into()],
             t0(),
-            t0() + Duration::hours(1),
+            t0() + Duration::from_secs(3600),
         );
         (attenuated, redelegated, vac, vdc)
     });
@@ -276,7 +276,7 @@ fn deriving_from_a_deep_parent_is_refused_without_exhausting_the_stack() {
 /// well as at the start of a derivation.
 #[test]
 fn answering_a_deep_grant_is_refused_without_exhausting_the_stack() {
-    let until = t0() + Duration::days(30);
+    let until = t0() + Duration::from_secs(30 * 86_400);
 
     let mut membership = serde_json::to_value(DTGCredential::new_vmc(
         ISSUER.into(),
@@ -407,7 +407,7 @@ fn open_members_are_bounded_together() {
         IssuerScope::Directed,
         SUBJECT.into(),
         t0(),
-        t0() + Duration::days(1),
+        t0() + Duration::from_secs(86_400),
         vec!["sign:invoices".into()],
         None,
     )
